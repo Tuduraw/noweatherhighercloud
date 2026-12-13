@@ -1,0 +1,13 @@
+gradle-app-setting
+.gradle/
+build/
+run/
+out/
+*.class
+
+# IDEA
+.idea/
+*.iml
+
+# VS Code
+.vscode/

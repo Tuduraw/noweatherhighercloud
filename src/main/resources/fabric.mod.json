@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "noweatherhighercloud",
+  "version": "${version}",
+  "name": "No Weather Higher Cloud",
+  "description": "Above a configurable altitude, rain and snow are disabled (always clear), and an independent set of 3D clouds can be rendered at that altitude.",
+  "authors": [
+    "noweatherhighercloud contributors"
+  ],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.noweatherhighercloud.NoWeatherHigherCloud"
+    ]
+  },
+  "mixins": [
+    "noweatherhighercloud.mixins.json"
+  ],
+  "depends": {
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabricloader": ">=0.16.0"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "package": "dev.noweatherhighercloud.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "MinecraftClientMixin",
+    "WorldMixin",
+    "CloudRendererMixin",
+    "WorldRendererMixin",
+    "LightningEntityRendererMixin",
+    "WeatherRenderingMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
