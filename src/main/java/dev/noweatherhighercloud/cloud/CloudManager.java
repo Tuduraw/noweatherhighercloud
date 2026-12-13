@@ -65,11 +65,20 @@ public final class CloudManager {
      * matrix the scene depth buffer was written with. positionMatrix is the
      * rotation-only model matrix of the same depth write (terrain vertices are
      * camera-relative), needed to build a world-space inverse view-projection.
+     *
+     * <p>both matrices are copied, not stored by reference: other mods on the
+     * render thread (far-plane / view-distance patches) may mutate the
+     * instances GameRenderer passes around between this capture and the
+     * frame-graph execution later in the same frame. the cloud passes parse
+     * near/far from and reconstruct their view-projection from these copies,
+     * so a mid-frame mutation cannot turn them into garbage halfway through
+     * the frame (which used to skip the extended far plane and corrupt the
+     * manual depth-occlusion space).</p>
      */
     public static void onWorldRenderBegin(Camera camera, Matrix4f projectionMatrix, Matrix4f positionMatrix) {
         CloudManager.camera = camera;
-        CloudManager.projectionMatrix = projectionMatrix;
-        CloudManager.positionMatrix = positionMatrix;
+        CloudManager.projectionMatrix = new Matrix4f(projectionMatrix);
+        CloudManager.positionMatrix = new Matrix4f(positionMatrix);
     }
 
     /**
@@ -147,6 +156,8 @@ public final class CloudManager {
         // occlusion by real terrain always stays active.
         com.mojang.blaze3d.textures.GpuTextureView lodDepthView = null;
         float lodReverseZ = 0.0f;
+        float dhNear = -1.0f;
+        float dhFar = -1.0f;
         lodAutoDisabled = isAboveCloudLayer(root.clouds, cam.getCameraPos().y, lodAutoDisabled);
         if (root.clouds.enabled && root.clouds.lodOcclusion && !lodAutoDisabled) {
             lodDepthView = DhDepthBridge.depthView();
@@ -160,13 +171,24 @@ public final class CloudManager {
                     lodDepthView = null;
                 } else {
                     lodReverseZ = reverseZ;
+                    // DH's depth buffer lives in its own projection space
+                    // (world projection copy with DH's clip planes), so the
+                    // shader can only compare it against the clouds after
+                    // linearizing both to view distances - which needs DH's
+                    // near/far. unknown planes = no comparable space = skip
+                    // LoD occlusion this frame instead of guessing.
+                    dhNear = DhDepthBridge.nearClipBlocks();
+                    dhFar = DhDepthBridge.farClipBlocks();
+                    if (!(dhNear > 0.0f) || !(dhFar > dhNear)) {
+                        lodDepthView = null;
+                    }
                 }
             }
         }
         if (voxelRenderer != null) {
-            voxelRenderer.render(cam, proj, windOffset, lodDepthView, lodReverseZ);
+            voxelRenderer.render(cam, proj, windOffset, lodDepthView, lodReverseZ, dhNear, dhFar);
         } else if (volumetricRenderer != null) {
-            volumetricRenderer.render(cam, proj, pos, windOffset, lodDepthView, lodReverseZ);
+            volumetricRenderer.render(cam, proj, pos, windOffset, lodDepthView, lodReverseZ, dhNear, dhFar);
         }
     }
 

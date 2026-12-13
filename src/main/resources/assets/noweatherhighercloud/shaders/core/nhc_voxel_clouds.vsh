@@ -19,6 +19,7 @@ layout(std140) uniform CloudInfo {
     vec4 Params;   // x = box thickness (blocks), y = fade end distance, z = seed, w = max tower height (blocks)
     vec4 Weather;  // x = overcast factor (0 = clear, 1 = overcast)
     vec4 DhInfo;   // x = framebuffer width, y = framebuffer height, z = LoD depth available (1) or not (0), w = LoD depth is reverse-Z (1) or forward-Z (0)
+    vec4 Occlusion; // x = world near, y = world far, z = LoD near, w = LoD far (-1 = unknown); used by the fragment shader to linearize both depth sources to view distances (declared here too so the block layout matches)
     mat4 WorldProj; // the world projection the depth attachment was written with
 };
 

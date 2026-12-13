@@ -88,6 +88,8 @@ public class VoxelCloudRenderer {
             .putVec4()  // Params: thickness, fadeEnd, seed, towerHeight
             .putVec4()  // Weather: x = overcast factor (0 = clear, 1 = overcast)
             .putVec4()  // DhInfo: framebuffer width, height, LoD depth available (1/0), LoD depth reverse-Z flag (1/0)
+            .putVec4()  // Occlusion: world near, world far, LoD near, LoD far (-1 = unknown); the
+                        // two near/far pairs linearize both depth sources to view distances
             .putMat4f() // WorldProj: the world projection matrix the depth attachment was written with
             .get();
 
@@ -207,9 +209,14 @@ public class VoxelCloudRenderer {
      *                     = 1.0, same as the main depth buffer), 1.0 = reverse-Z
      *                     (empty = 0.0; the shader converts with 1.0 - x before
      *                     comparing). only meaningful when lodDepthView != null.
+     * @param dhNear       DH's own near clip plane in blocks (the projection DH
+     *                     wrote its depth buffer with), or a negative value when
+     *                     unknown (then the shader skips the LoD occlusion test)
+     * @param dhFar        DH's own far clip plane in blocks; see {@code dhNear}
      */
     public void render(Camera camera, Matrix4f projectionMatrix, double windOffset,
-                       @Nullable GpuTextureView lodDepthView, float lodReverseZ) {
+                       @Nullable GpuTextureView lodDepthView, float lodReverseZ,
+                       float dhNear, float dhFar) {
         Vec3d camPos = camera.getCameraPos();
         // weather-reactive coverage: grows toward overcastCoverage while it
         // rains, scaled by the local biome weather factor (see
@@ -309,6 +316,13 @@ public class VoxelCloudRenderer {
                     .putVec4(overcastSmooth, 0.0f, 0.0f, 0.0f)
                     .putVec4(framebuffer.textureWidth, framebuffer.textureHeight,
                             lodDepthView != null ? 1.0f : 0.0f, lodReverseZ)
+                    // the manual occlusion tests linearize the world depth and
+                    // the LoD depth to physical view distances before comparing
+                    // them (the two depth buffers live in different projection
+                    // spaces); a -1 near/far means "not parseable / unknown"
+                    // and the shader then skips the matching test
+                    .putVec4(nearFar != null ? nearFar[0] : -1.0f,
+                            nearFar != null ? nearFar[1] : -1.0f, dhNear, dhFar)
                     .putMat4f(projectionMatrix);
         }
 
@@ -359,7 +373,10 @@ public class VoxelCloudRenderer {
         }
     }
 
-    private static boolean nearFarFallbackLogged;
+    /** how often the non-perspective-projection warning has been logged so far */
+    private static int nearFarFallbackLogged;
+    /** upper bound on the warning so a permanently failing matrix cannot spam */
+    private static final int NEAR_FAR_WARN_LIMIT = 3;
 
     /**
      * extracts the near/far planes from a standard perspective projection
@@ -373,7 +390,7 @@ public class VoxelCloudRenderer {
      * for a non-perspective matrix (warned once) - the extension is then
      * simply skipped and the pass keeps the world clipping.</p>
      */
-    private static float[] extractNearFar(Matrix4f proj) {
+    static float[] extractNearFar(Matrix4f proj) {
         if (Math.abs(proj.m32() + 1.0f) < 1.0e-4f) {
             double m22 = proj.m22();
             double m23 = proj.m23();
@@ -383,9 +400,12 @@ public class VoxelCloudRenderer {
                 return new float[]{near, far};
             }
         }
-        if (!nearFarFallbackLogged) {
-            nearFarFallbackLogged = true;
-            LOGGER.warn("cloud projection is not a standard perspective matrix; the extended far plane is skipped (clouds clip at the world far plane)");
+        if (nearFarFallbackLogged < NEAR_FAR_WARN_LIMIT) {
+            nearFarFallbackLogged++;
+            // dump the raw entries on the first failures so a misbehaving
+            // matrix can be identified from latest.log without a debug build
+            LOGGER.warn("cloud projection is not a standard perspective matrix (m32={}, m22={}, m23={}); the extended far plane is skipped (clouds clip at the world far plane) and the manual depth occlusion is disabled for the affected frames",
+                    proj.m32(), proj.m22(), proj.m23());
         }
         return null;
     }

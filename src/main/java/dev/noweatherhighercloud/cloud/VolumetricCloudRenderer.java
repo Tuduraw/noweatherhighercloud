@@ -66,6 +66,8 @@ public class VolumetricCloudRenderer {
             .putVec4()    // Misc: steps, noiseFreq, alphaScale, maxDist
             .putVec4()    // Weather: x = overcast factor (0 = clear, 1 = overcast)
             .putVec4()    // DhInfo: framebuffer width, height, LoD depth available (1/0), LoD reverse-Z flag (1/0)
+            .putVec4()    // Occlusion: world near, world far, LoD near, LoD far (-1 = unknown); the
+                          // two near/far pairs linearize both depth sources to view distances
             .get();
 
     private static final Vector3f SUN_DIR = new Vector3f(0.45f, 0.75f, 0.3f).normalize();
@@ -116,10 +118,20 @@ public class VolumetricCloudRenderer {
      *                         = 1.0, same as the main depth buffer), 1.0 = reverse-Z
      *                         (empty = 0.0; the shader converts with 1.0 - x before
      *                         comparing). only meaningful when lodDepthView != null.
+     * @param dhNear           DH's own near clip plane in blocks (the projection DH
+     *                         wrote its depth buffer with), or a negative value when
+     *                         unknown (then the shader skips the LoD occlusion term)
+     * @param dhFar            DH's own far clip plane in blocks; see {@code dhNear}
      */
     public void render(Camera camera, Matrix4f projectionMatrix, Matrix4f positionMatrix, double windOffset,
-                       @Nullable GpuTextureView lodDepthView, float lodReverseZ) {
+                       @Nullable GpuTextureView lodDepthView, float lodReverseZ,
+                       float dhNear, float dhFar) {
         Vec3d camPos = camera.getCameraPos();
+        // near/far of the world projection: the shader linearizes the main
+        // depth and the LoD depth to physical view distances with these
+        // before taking the minimum (the two buffers live in different
+        // projection spaces); null = unparseable matrix = skip occlusion
+        float[] nearFar = VoxelCloudRenderer.extractNearFar(projectionMatrix);
         Framebuffer framebuffer = MinecraftClient.getInstance().getFramebuffer();
         GpuTextureView colorView = framebuffer.getColorAttachmentView();
         GpuTextureView depthView = framebuffer.getDepthAttachmentView();
@@ -191,7 +203,12 @@ public class VolumetricCloudRenderer {
                     .putVec4(steps, 1.0f / 200.0f, (float) this.config.volumetricDensity, maxDist)
                     .putVec4(WeatherControl.overcastFactor(), 0.0f, 0.0f, 0.0f)
                     .putVec4(framebuffer.textureWidth, framebuffer.textureHeight,
-                            lodDepthView != null ? 1.0f : 0.0f, lodReverseZ);
+                            lodDepthView != null ? 1.0f : 0.0f, lodReverseZ)
+                    // the two near/far pairs the shader needs to linearize
+                    // the main depth and the LoD depth to view distances;
+                    // -1 = unknown / unparseable = skip that occlusion term
+                    .putVec4(nearFar != null ? nearFar[0] : -1.0f,
+                            nearFar != null ? nearFar[1] : -1.0f, dhNear, dhFar);
         }
 
         // color-only render pass on purpose: this pass neither depth-tests nor

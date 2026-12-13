@@ -7,6 +7,7 @@ layout(std140) uniform CloudInfo {
     vec4 Params;   // x = box thickness (blocks), y = fade end distance, z = seed, w = max tower height (blocks)
     vec4 Weather;  // x = overcast factor (0 = clear, 1 = fully overcast)
     vec4 DhInfo;   // x = framebuffer width, y = framebuffer height, z = LoD depth available (1) or not (0), w = LoD depth is reverse-Z (1) or forward-Z (0)
+    vec4 Occlusion; // x = world near, y = world far, z = LoD near, w = LoD far (-1 = unknown)
     mat4 WorldProj; // the world projection the depth attachment was written with
 };
 
@@ -39,29 +40,49 @@ void main() {
     // plane come out with cloudZ > 1 and only survive against empty depth.
     vec4 clip = WorldProj * vec4(vViewPos, 1.0);
     float cloudZ = clip.z / clip.w * 0.5 + 0.5;
-    // DH composites LoD terrain into the color buffer with depth test NONE
-    // and depth write OFF, so the main depth buffer never contains LoD depth
-    // and the hardware depth test cannot see LoD mountains. compare against
-    // DH's own LoD depth (converted to the main buffer's forward-Z convention
-    // via DhInfo.w) and discard fragments that sit behind the LoD surface.
-    // the cloudZ <= 1.0 guard matters for the extended-far fragments: beyond
-    // the world far plane the LoD depth reads empty (converted 1.0), and DH
-    // draws its LoD with the same world projection, so nothing can occlude
-    // there anyway - without the guard those fragments would be discarded as
-    // if the empty LoD depth were geometry sitting at the far plane.
-    if (DhInfo.z > 0.5 && cloudZ <= 1.0) {
-        float lodDepth = texture(DhDepth, screenUv).r;
-        lodDepth = mix(lodDepth, 1.0 - lodDepth, DhInfo.w);
-        if (lodDepth < cloudZ) {
-            discard;
+    // Occlusion.x <= 0: the world projection could not be parsed into a
+    // near/far pair (a mod handed us a non-perspective matrix), so neither
+    // linearization below is possible - fall back to unoccluded clouds
+    // instead of comparing depths from an unknown space.
+    if (Occlusion.x > 0.0) {
+        // physical view distance of this fragment: linearize the world
+        // projection's forward-Z window depth with that projection's own
+        // near/far
+        float cloudDist = Occlusion.x + cloudZ * (Occlusion.y - Occlusion.x);
+        // DH composites LoD terrain into the color buffer with depth test
+        // NONE and depth write OFF, so the main depth buffer never contains
+        // LoD depth and the hardware depth test cannot see LoD mountains.
+        // DH's own depth buffer, however, was written with DH's projection:
+        // a copy of the world projection with the clip planes rewritten to
+        // DH's near/far (DH's far = its LoD radius, typically several times
+        // the world far), so its raw window depths are NOT comparable with
+        // cloudZ - comparing them directly discards clouds that are actually
+        // in front of the LoD surface (the reported straight-line split
+        // through the cloud deck). linearize both sides to physical view
+        // distances with their own near/far pairs first; that comparison is
+        // projection-space independent and also works beyond the world far
+        // plane, where LoD terrain can still exist.
+        if (DhInfo.z > 0.5 && Occlusion.z > 0.0) {
+            float lodWin = texture(DhDepth, screenUv).r;
+            lodWin = mix(lodWin, 1.0 - lodWin, DhInfo.w);
+            // ~1.0 = empty (nothing rendered in that pixel): no occluder
+            if (lodWin < 0.9995) {
+                float lodDist = Occlusion.z + lodWin * (Occlusion.w - Occlusion.z);
+                if (lodDist < cloudDist) {
+                    discard;
+                }
+            }
         }
-    }
-    // manual main-depth occlusion (hardware depth testing is off for this
-    // pass): SceneDepth holds forward-Z window depths in the same space as
-    // cloudZ. 1.0 = nothing drawn = no occlusion.
-    float sceneDepth = texture(SceneDepth, screenUv).r;
-    if (sceneDepth < 1.0 && cloudZ > sceneDepth) {
-        discard;
+        // manual main-depth occlusion (hardware depth testing is off for
+        // this pass): SceneDepth holds forward-Z window depths written with
+        // the same world projection. 1.0 = nothing drawn = no occlusion.
+        float sceneWin = texture(SceneDepth, screenUv).r;
+        if (sceneWin < 1.0) {
+            float sceneDist = Occlusion.x + sceneWin * (Occlusion.y - Occlusion.x);
+            if (sceneDist < cloudDist) {
+                discard;
+            }
+        }
     }
     fragColor = vertexColor;
 }

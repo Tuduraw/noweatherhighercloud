@@ -141,6 +141,22 @@ public final class DhDepthBridge {
     @Nullable
     private static Method glDirectionMethod;
 
+    // --- clip-plane state (the projection DH's depth buffer was written with) ---
+    /** {@code RenderUtil} class handle; null once resolution failed for good */
+    @Nullable
+    private static Class<?> renderUtilClass;
+    @Nullable
+    private static Method nearClipMethod;
+    @Nullable
+    private static Method nearOverrideMethod;
+    @Nullable
+    private static Method farClipMethod;
+    private static boolean clipResolved;
+    /** consecutive clip-plane query failures; isolated like the direction ones */
+    private static int clipFailures;
+    private static boolean clipQueryDisabled;
+    private static boolean clipDisableLogged;
+
     // --- shared state ---
     private static boolean disabled;
     private static int failures;
@@ -287,6 +303,102 @@ public final class DhDepthBridge {
             }
             return -1.0f;
         }
+    }
+
+    /**
+     * DH's own near clip plane in blocks - the near plane DH used when it
+     * rewrote a copy of the world projection with its own clip planes
+     * ({@code RenderUtil.setDhProjectionMatrix}: near =
+     * {@code getNearClipPlaneInBlocks()}, capped at 7.5 unless a
+     * height-based near override is active).
+     *
+     * <p>needed because DH's LoD depth buffer is written with THAT
+     * projection, not with the world projection: its window depths live in
+     * a different depth space (DH's far is its LoD radius, typically several
+     * times the world far), so comparing its raw window depths against
+     * cloud window depths from the world projection discards clouds that
+     * are actually in front of the LoD surface. callers linearize both
+     * depths to physical view distances with the two near/far pairs
+     * before comparing. replicates the DH 3.4.1 logic exactly.</p>
+     *
+     * @return the near plane in blocks, or a negative value when it could
+     *         not be determined (callers must then skip LoD occlusion)
+     */
+    public static float nearClipBlocks() {
+        if (disabled || clipQueryDisabled || !FabricLoader.getInstance().isModLoaded(DH_MOD_ID)) {
+            return -1.0f;
+        }
+        resolveClipMethods();
+        if (nearClipMethod == null || nearOverrideMethod == null || farClipMethod == null) {
+            return -1.0f;
+        }
+        try {
+            float near = (Float) nearClipMethod.invoke(null);
+            float override = (Float) nearOverrideMethod.invoke(null);
+            // same branch structure as DH's setDhProjectionMatrix: the 7.5
+            // cap only applies while the height-based override is disabled
+            if (override == -1.0f) {
+                near = Math.min(near, 7.5f);
+            }
+            clipFailures = 0;
+            return near;
+        } catch (Throwable t) {
+            return noteClipFailure(t);
+        }
+    }
+
+    /**
+     * DH's own far clip plane in blocks ({@code RenderUtil
+     * .getFarClipPlaneDistanceInBlocks()} - the LoD render distance), the
+     * second half of the pair documented on {@link #nearClipBlocks()}.
+     *
+     * @return the far plane in blocks, or a negative value when it could
+     *         not be determined (callers must then skip LoD occlusion)
+     */
+    public static float farClipBlocks() {
+        if (disabled || clipQueryDisabled || !FabricLoader.getInstance().isModLoaded(DH_MOD_ID)) {
+            return -1.0f;
+        }
+        resolveClipMethods();
+        if (nearClipMethod == null || nearOverrideMethod == null || farClipMethod == null) {
+            return -1.0f;
+        }
+        try {
+            float far = (Float) farClipMethod.invoke(null);
+            clipFailures = 0;
+            return far;
+        } catch (Throwable t) {
+            return noteClipFailure(t);
+        }
+    }
+
+    /** one-time reflective resolution of DH's three clip-plane statics */
+    private static void resolveClipMethods() {
+        if (clipResolved) {
+            return;
+        }
+        clipResolved = true;
+        try {
+            renderUtilClass = loadDhClass("com.seibel.distanthorizons.core.util.RenderUtil");
+            nearClipMethod = renderUtilClass.getMethod("getNearClipPlaneInBlocks");
+            nearOverrideMethod = renderUtilClass.getMethod("getHeightBasedNearClipOverrideBlockDistance");
+            farClipMethod = renderUtilClass.getMethod("getFarClipPlaneDistanceInBlocks");
+        } catch (Throwable t) {
+            nearClipMethod = null;
+            nearOverrideMethod = null;
+            farClipMethod = null;
+            LOGGER.warn("Distant Horizons' clip-plane accessors could not be located ({}); LoD occlusion stays off rather than risk discarding clouds in the wrong depth space.", t.toString(), t);
+        }
+    }
+
+    /** isolated failure handling for the clip-plane queries (same pattern as the direction ones) */
+    private static float noteClipFailure(Throwable t) {
+        if (++clipFailures >= FAILURE_LIMIT && !clipDisableLogged) {
+            clipQueryDisabled = true;
+            clipDisableLogged = true;
+            LOGGER.warn("Distant Horizons' clip planes could not be read ({}); LoD occlusion stays off rather than risk discarding clouds in the wrong depth space.", t.toString(), t);
+        }
+        return -1.0f;
     }
 
     /**

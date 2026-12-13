@@ -15,6 +15,7 @@ layout(std140) uniform CloudParams {
     vec4 DhInfo;  // x = framebuffer width, y = framebuffer height,
                   // z = LoD depth available (1) or not (0),
                   // w = LoD depth is reverse-Z (1) or forward-Z (0)
+    vec4 Occlusion; // x = world near, y = world far, z = LoD near, w = LoD far (-1 = unknown)
 };
 
 uniform sampler2D SceneDepth;
@@ -123,24 +124,35 @@ void main() {
     // world-anchored like the VOXEL style.
     vec3 rd = mat3(RotT) * normalize(viewFromDepth(vNdc, 1.0));
 
-    // scene depth for occlusion against terrain AND Distant Horizons LoD:
-    // both must be in the main buffer's forward-Z convention (1.0 = far /
-    // nothing drawn), so a plain min() gives the nearest surface of either.
-    // the LoD buffer may be reverse-Z (DhInfo.w = 1) and is converted first.
-    // the DhDepth fetch is skipped entirely when DH is absent (the renderer
-    // then binds the main depth as a dummy and sets DhInfo.z = 0).
+    // scene depth for occlusion against terrain AND Distant Horizons LoD.
+    // the two depth buffers live in DIFFERENT projection spaces: the main
+    // depth buffer is written with the world projection, DH's LoD depth
+    // buffer with DH's own projection (a copy of the world projection with
+    // the clip planes rewritten to DH's near/far - DH's far is its LoD
+    // radius, typically several times the world far). comparing their raw
+    // window depths therefore mixes depth spaces and hides clouds that are
+    // actually in front of the LoD surface, so both sides are linearized to
+    // physical view distances with their own near/far pairs (Occlusion) and
+    // only those are combined with min(). Occlusion.x <= 0 = the world
+    // projection was unparseable: skip occlusion entirely instead of
+    // comparing depths from an unknown space. the DhDepth fetch is skipped
+    // when DH is absent (the renderer then binds the main depth as a dummy
+    // and sets DhInfo.z = 0).
     vec2 screenUv = vNdc * 0.5 + 0.5;
     float sceneDist = Misc.w;
-    float depth = texture(SceneDepth, screenUv).r;
-    if (DhInfo.z > 0.5) {
-        float dhRaw = texture(DhDepth, screenUv).r;
-        depth = min(depth, mix(dhRaw, 1.0 - dhRaw, DhInfo.w));
-    }
-    if (depth < 1.0) {
-        // mat3(RotT): GLSL has no mat4 * vec3 product - the rotation's 3x3
-        // part is all a direction vector needs (the 4th row is 0,0,0,1)
-        vec3 scenePos = ro + mat3(RotT) * viewFromDepth(vNdc, depth);
-        sceneDist = min(sceneDist, length(scenePos - ro));
+    if (Occlusion.x > 0.0) {
+        float depth = texture(SceneDepth, screenUv).r;
+        if (depth < 1.0) {
+            sceneDist = min(sceneDist, Occlusion.x + depth * (Occlusion.y - Occlusion.x));
+        }
+        if (DhInfo.z > 0.5 && Occlusion.z > 0.0) {
+            float lodWin = texture(DhDepth, screenUv).r;
+            lodWin = mix(lodWin, 1.0 - lodWin, DhInfo.w);
+            // ~1.0 = empty (nothing rendered in that pixel): no occluder
+            if (lodWin < 0.9995) {
+                sceneDist = min(sceneDist, Occlusion.z + lodWin * (Occlusion.w - Occlusion.z));
+            }
+        }
     }
 
     // ray/slab intersection with [height, height + thickness]
