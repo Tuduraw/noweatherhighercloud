@@ -3,11 +3,10 @@
 #moj_import <minecraft:dynamictransforms.glsl>
 
 // the world Projection UBO block (identical layout to vanilla's
-// projection.glsl), declared here so VoxelCloudRenderer can bind its own
-// buffer: a copy of the world projection with the far plane extended to
-// clouds.renderDistance. the world far plane is clamped by the
-// render-distance/LoD setup (e.g. Distant Horizons clamps it to its LoD
-// radius), which would clip the cloud disk before the fade even starts.
+// projection.glsl). the pass binds the GLOBAL Projection UBO via
+// RenderSystem.bindDefaultUniforms, i.e. the very matrix the terrain,
+// entities and weather are drawn with, so the cloud geometry shares the
+// scene's view space and depth space by construction.
 layout(std140) uniform Projection {
     mat4 ProjMat;
 };
@@ -16,18 +15,15 @@ layout(std140) uniform CloudInfo {
     vec4 CloudColor;
     vec3 CloudOffset;
     vec3 CellSize;
-    vec4 Params;   // x = box thickness (blocks), y = fade end distance, z = seed, w = max tower height (blocks)
+    vec4 Params;   // x = box thickness (blocks), y = fade end distance, w = max tower height (blocks)
     vec4 Weather;  // x = overcast factor (0 = clear, 1 = overcast)
     vec4 DhInfo;   // x = framebuffer width, y = framebuffer height, z = LoD depth available (1) or not (0), w = LoD depth is reverse-Z (1) or forward-Z (0)
     vec4 Occlusion; // x = world near, y = world far, z = LoD near, w = LoD far (-1 = unknown); used by the fragment shader to linearize both depth sources to view distances (declared here too so the block layout matches)
-    mat4 WorldProj; // the world projection the depth attachment was written with
 };
 
 uniform isamplerBuffer VoxelData;
 
-out float vertexDistance;
 out vec4 vertexColor;
-out vec3 vViewPos;
 
 const vec3[] vertices = vec3[](
     // Bottom face
@@ -64,24 +60,28 @@ const vec3[] vertices = vec3[](
 
 void main() {
     int quadVertex = gl_VertexID % 4;
-    int index = (gl_VertexID / 4) * 4;
+    int index = (gl_VertexID / 4) * 5;
 
     int cellX = texelFetch(VoxelData, index).r;
     int cellZ = texelFetch(VoxelData, index + 1).r;
     int dirAndFlags = texelFetch(VoxelData, index + 2).r;
-    int extra = texelFetch(VoxelData, index + 3).r;
+    int heightMid = texelFetch(VoxelData, index + 3).r;
+    int heightHigh = texelFetch(VoxelData, index + 4).r;
     int direction = dirAndFlags & 7;
-    int level = (dirAndFlags >> 3) & 7;
-    // fourth texel: cumulonimbus tower level (bits 0-2)
-    int tower = extra & 7;
     cellX = (cellX << 1) | ((dirAndFlags >> 7) & 1);
     cellZ = (cellZ << 1) | ((dirAndFlags >> 6) & 1);
 
+    // box top as 16-bit fixed point (0.5 blocks per unit): low 3 bits live in
+    // the flags texel, the next 5 in the mid texel, the top 8 in the last
+    // texel (mask the signed texel back to 0..255 before shifting)
+    int heightQ = ((heightHigh & 255) << 8) | ((heightMid & 248) >> 3 << 3) | ((dirAndFlags & 56) >> 3);
+    float topY = float(heightQ) * 0.5;
+
     vec3 faceVertex = vertices[(direction * 4) + quadVertex];
 
-    // box spans from the layer bottom (y = 0) up to topY; towers extend it
-    float baseTop = Params.x * (float(level) + 1.0) / 8.0;
-    float topY = baseTop + (float(tower) / 7.0) * Params.w;
+    // box spans from the layer bottom (y = 0) up to topY (continuous height:
+    // base thickness ramp plus eased cumulonimbus tower column, precomputed
+    // on the CPU - deliberately not quantized to stepped levels)
 
     vec3 pos = vec3(
         faceVertex.x * CellSize.x + float(cellX) * CellSize.x,
@@ -90,10 +90,8 @@ void main() {
     ) + CloudOffset;
     // pos is camera-relative and ModelViewMat is the rotation-only position
     // matrix, so this is exactly the view-space position the projection
-    // consumes - the fragment shader re-projects it with the world projection
-    // to obtain a window depth comparable with the depth buffers
+    // consumes (identical to how the terrain shaders place their vertices)
     vec4 viewPos = ModelViewMat * vec4(pos, 1.0);
-    vViewPos = viewPos.xyz;
     gl_Position = ProjMat * viewPos;
 
     // distance fade to avoid a hard pop at the render-distance border.
@@ -101,9 +99,9 @@ void main() {
     // slope at the fade end, so distant cells dissolve instead of reaching a
     // visible opacity cliff. the grid radius always covers fadeEnd (see
     // MAX_RANGE / cellSize scaling), so nothing is cut off before alpha = 0.
-    vertexDistance = length(pos);
+    float dist = length(pos);
     float fadeEnd = max(Params.y, 64.0);
-    float fadeT = clamp((fadeEnd - vertexDistance) / (fadeEnd * 0.35), 0.0, 1.0);
+    float fadeT = clamp((fadeEnd - dist) / (fadeEnd * 0.35), 0.0, 1.0);
     float fade = fadeT * fadeT * (3.0 - 2.0 * fadeT);
 
     // flat single color like vanilla, except bottom faces: they darken with the

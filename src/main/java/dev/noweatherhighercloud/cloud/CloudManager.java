@@ -186,7 +186,7 @@ public final class CloudManager {
             }
         }
         if (voxelRenderer != null) {
-            voxelRenderer.render(cam, proj, windOffset, lodDepthView, lodReverseZ, dhNear, dhFar);
+            voxelRenderer.render(cam, proj, pos, windOffset, lodDepthView, lodReverseZ, dhNear, dhFar);
         } else if (volumetricRenderer != null) {
             volumetricRenderer.render(cam, proj, pos, windOffset, lodDepthView, lodReverseZ, dhNear, dhFar);
         }

@@ -18,7 +18,6 @@ layout(std140) uniform CloudParams {
     vec4 Occlusion; // x = world near, y = world far, z = LoD near, w = LoD far (-1 = unknown)
 };
 
-uniform sampler2D SceneDepth;
 // Distant Horizons LoD depth. the OpenGL engine's buffer is REVERSE_Z (empty
 // = 0.0, near = 1.0) unless an Iris shaderpack forces FORWARD_Z - the opposite
 // of the main depth buffer - so DhInfo.w carries the 1.0 - x conversion factor
@@ -102,6 +101,22 @@ float cloudDensity(vec3 p) {
     return max(d, 0.0) * (1.0 + CloudA.w * 4.0);
 }
 
+// exact inverse of the standard perspective projection's window-depth
+// mapping: a forward-Z projection with near n and far f turns a view
+// distance Z into window depth d, and back again Z(d) = n*f / (f - d*(f-n)).
+// the mapping is PROJECTIVE, not linear - a naive n + d*(f-n) is off by
+// hundreds of blocks mid-range and misorders clouds against the depth
+// buffers (the reported straight-line split through the cloud deck).
+// d beyond the far plane degenerates the denominator -> treat as infinitely
+// far so occlusion never kicks in for those fragments.
+float toViewDist(float d, float n, float f) {
+    float denom = f - d * (f - n);
+    if (denom <= 1.0e-6) {
+        return 1.0e9;
+    }
+    return n * f / denom;
+}
+
 float marchOpticalDepth(vec3 ro, vec3 rd, float maxT) {
     float sum = 0.0;
     float stepLen = maxT / 4.0;
@@ -124,34 +139,25 @@ void main() {
     // world-anchored like the VOXEL style.
     vec3 rd = mat3(RotT) * normalize(viewFromDepth(vNdc, 1.0));
 
-    // scene depth for occlusion against terrain AND Distant Horizons LoD.
-    // the two depth buffers live in DIFFERENT projection spaces: the main
-    // depth buffer is written with the world projection, DH's LoD depth
-    // buffer with DH's own projection (a copy of the world projection with
-    // the clip planes rewritten to DH's near/far - DH's far is its LoD
-    // radius, typically several times the world far). comparing their raw
-    // window depths therefore mixes depth spaces and hides clouds that are
-    // actually in front of the LoD surface, so both sides are linearized to
-    // physical view distances with their own near/far pairs (Occlusion) and
-    // only those are combined with min(). Occlusion.x <= 0 = the world
-    // projection was unparseable: skip occlusion entirely instead of
-    // comparing depths from an unknown space. the DhDepth fetch is skipped
-    // when DH is absent (the renderer then binds the main depth as a dummy
-    // and sets DhInfo.z = 0).
+    // occlusion against Distant Horizons LoD terrain only. terrain and
+    // entities are handled by the hardware depth test now (the fullscreen
+    // quad sits exactly at the extended far plane and the whole frame
+    // shares one projection), but DH composites LoD terrain into the color
+    // buffer without ever touching the main depth buffer, so its depth must
+    // still be sampled manually. the LoD buffer lives in DH's projection
+    // space (clip planes = DH's own near/far), so its raw window depth is
+    // converted to a physical view distance with DH's pair (Occlusion.z/.w,
+    // via the projective inverse toViewDist) before the min(). the DhDepth
+    // fetch is skipped when DH is absent or its planes are unknown (the
+    // renderer then binds the main depth as a dummy and sets DhInfo.z = 0).
     vec2 screenUv = vNdc * 0.5 + 0.5;
     float sceneDist = Misc.w;
-    if (Occlusion.x > 0.0) {
-        float depth = texture(SceneDepth, screenUv).r;
-        if (depth < 1.0) {
-            sceneDist = min(sceneDist, Occlusion.x + depth * (Occlusion.y - Occlusion.x));
-        }
-        if (DhInfo.z > 0.5 && Occlusion.z > 0.0) {
-            float lodWin = texture(DhDepth, screenUv).r;
-            lodWin = mix(lodWin, 1.0 - lodWin, DhInfo.w);
-            // ~1.0 = empty (nothing rendered in that pixel): no occluder
-            if (lodWin < 0.9995) {
-                sceneDist = min(sceneDist, Occlusion.z + lodWin * (Occlusion.w - Occlusion.z));
-            }
+    if (DhInfo.z > 0.5 && Occlusion.z > 0.0) {
+        float lodWin = texture(DhDepth, screenUv).r;
+        lodWin = mix(lodWin, 1.0 - lodWin, DhInfo.w);
+        // ~1.0 = empty (nothing rendered in that pixel): no occluder
+        if (lodWin < 0.9995) {
+            sceneDist = min(sceneDist, toViewDist(lodWin, Occlusion.z, Occlusion.w));
         }
     }
 

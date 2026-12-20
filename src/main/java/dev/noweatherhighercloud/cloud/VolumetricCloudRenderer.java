@@ -67,7 +67,7 @@ public class VolumetricCloudRenderer {
             .putVec4()    // Weather: x = overcast factor (0 = clear, 1 = overcast)
             .putVec4()    // DhInfo: framebuffer width, height, LoD depth available (1/0), LoD reverse-Z flag (1/0)
             .putVec4()    // Occlusion: world near, world far, LoD near, LoD far (-1 = unknown); the
-                          // two near/far pairs linearize both depth sources to view distances
+                           // LoD pair converts LoD window depth to a view distance
             .get();
 
     private static final Vector3f SUN_DIR = new Vector3f(0.45f, 0.75f, 0.3f).normalize();
@@ -88,9 +88,18 @@ public class VolumetricCloudRenderer {
                 .withBlend(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA)
                 .withVertexFormat(VertexFormats.EMPTY, VertexFormat.DrawMode.TRIANGLES)
                 .withUniform("CloudParams", UniformType.UNIFORM_BUFFER)
-                .withSampler("SceneDepth")
                 .withSampler("DhDepth")
-                .withDepthTestFunction(DepthTestFunction.NO_DEPTH_TEST)
+                // the fullscreen triangle sits exactly at the (extended) far
+                // plane (see nhc_volumetric_clouds.vsh: gl_Position.z = 1.0),
+                // so the LEQUAL hardware test hides the raymarched clouds
+                // wherever the scene depth buffer has anything (terrain,
+                // entities) - stable, sampler-free occlusion in the shared
+                // depth space created by GameRendererMixin's far-plane
+                // extension. depth stays unwritten (clouds must not hide
+                // anything drawn after them). DH LoD terrain never reaches
+                // the main depth buffer, so the LoD depth stays a manual
+                // test in the fragment shader.
+                .withDepthTestFunction(DepthTestFunction.LEQUAL_DEPTH_TEST)
                 .withDepthWrite(false)
                 .withCull(false)
                 .withLocation(Identifier.of(NoWeatherHigherCloud.MOD_ID, "pipeline/nhc_volumetric_clouds"))
@@ -127,10 +136,11 @@ public class VolumetricCloudRenderer {
                        @Nullable GpuTextureView lodDepthView, float lodReverseZ,
                        float dhNear, float dhFar) {
         Vec3d camPos = camera.getCameraPos();
-        // near/far of the world projection: the shader linearizes the main
-        // depth and the LoD depth to physical view distances with these
-        // before taking the minimum (the two buffers live in different
-        // projection spaces); null = unparseable matrix = skip occlusion
+        // near/far of the (already far-plane-extended) world projection: the
+        // shader converts the LoD window depth to a physical view distance
+        // with DH's pair and compares it against the ray distance; the main
+        // depth buffer is handled by the hardware depth test now.
+        // null = unparseable matrix = skip the LoD occlusion term.
         float[] nearFar = VoxelCloudRenderer.extractNearFar(projectionMatrix);
         Framebuffer framebuffer = MinecraftClient.getInstance().getFramebuffer();
         GpuTextureView colorView = framebuffer.getColorAttachmentView();
@@ -211,26 +221,22 @@ public class VolumetricCloudRenderer {
                             nearFar != null ? nearFar[1] : -1.0f, dhNear, dhFar);
         }
 
-        // color-only render pass on purpose: this pass neither depth-tests nor
-        // depth-writes (NO_DEPTH_TEST / depthWrite false), so the scene depth
-        // texture must NOT be attached to the pass - sampling a texture that is
-        // simultaneously bound as the active depth attachment is a layout
-        // hazard (undefined behavior on Vulkan) and a source of smearing
-        // artifacts. binding it as a plain sampled texture is well-defined.
+        // color AND depth attached (OptionalDouble.empty() keeps the depth
+        // contents, never clears or writes them) so the pipeline's LEQUAL
+        // test can hide the far-plane quad behind terrain and entities.
         //
         // DhDepth carries Distant Horizons' LoD depth so clouds also hide
         // behind LoD mountains, which never reach the main depth buffer. the
         // LoD buffer may use the opposite (reverse-Z) depth convention; the
-        // shader converts it with the DhInfo.w factor before the min() with
-        // the (forward-Z) scene depth. when DH is absent the main depth view
-        // is bound instead and DhInfo.z = 0 skips the LoD term, making the
-        // min() a no-op.
+        // shader converts it with the DhInfo.w factor before the min(). when
+        // DH is absent the main depth view is bound instead and DhInfo.z = 0
+        // skips the LoD term, making the min() a no-op.
         try (com.mojang.blaze3d.systems.RenderPass renderPass = RenderSystem.getDevice()
                 .createCommandEncoder()
-                .createRenderPass(() -> "NHC Volumetric Clouds", colorView, OptionalInt.empty())) {
+                .createRenderPass(() -> "NHC Volumetric Clouds", colorView, OptionalInt.empty(),
+                        depthView, OptionalDouble.empty())) {
             renderPass.setPipeline(this.pipeline);
             renderPass.setUniform("CloudParams", this.paramsBuffer.getBlocking());
-            renderPass.bindTexture("SceneDepth", depthView, this.depthSampler);
             renderPass.bindTexture("DhDepth", lodDepthView != null ? lodDepthView : depthView, this.depthSampler);
             renderPass.draw(0, 3);
         }
