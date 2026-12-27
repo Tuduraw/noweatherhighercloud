@@ -4,8 +4,7 @@ Minecraft **1.21.11 / Fabric** 向けのクライアント単体Mod。
 指定した高度より上では雨・雪が消え（常に晴れ）、その高度付近に**独立した3D雲**を描画します。
 Flight系Modと併用して「雲の上は晴れ」という表現をするためのModです。
 
-- **依存Modなし**（Fabric API の別途導入は不要・クライアントのみで動作。シェーダーと翻訳の
-  読み込みに必要な `fabric-resource-loader-v1` だけを jar 内に同梱）
+- **依存Modなし**（Fabric API も不要・クライアントのみで動作）
 - バニラの雲描画システムとは**完全に独立**した描画パス（デフォルトではバニラの雲に一切手を出さない）
 - 雲の描画スタイル2種をconfigで切替（VOXEL / VOLUMETRIC）
 - configはホットリロード対応（5秒間隔でファイル変化を監視、再起動不要）
@@ -18,7 +17,7 @@ Flight系Modと併用して「雲の上は晴れ」という表現をするた�
 
 `build/libs/noweatherhighercloud-1.0.0.jar` を `mods` フォルダに入れてください。
 
-必要環境: Minecraft 1.21.11 / Fabric Loader 0.17.3以上 / Java 21
+必要環境: Minecraft 1.21.11 / Fabric Loader 0.16以上 / Java 21
 
 ## 設定
 
@@ -340,6 +339,7 @@ Flight系Modと併用して「雲の上は晴れ」という表現をするた�
 
 - Mixins（1.21.11 Yarn・全 descriptor 検証済み）:
   - `MinecraftClientMixin#tick` — configポーリング & 風の時計 & 設定画面キーバインド
+  - `ResourceManagerMixin#reload` — 本Modのシェーダーと翻訳の読み込み（Fabric API なしで動作させるため）
   - `GameOptionsMixin#load` — 設定画面キーバインドの登録（options.txt の読み込み前）
   - `GameRendererMixin#getFarPlaneDistance` — 遠平面を `renderDistance` まで延長
   - `WeatherRenderingMixin` — 雲の内部での降雪
