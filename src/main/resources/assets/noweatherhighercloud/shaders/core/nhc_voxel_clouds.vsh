@@ -13,12 +13,10 @@ layout(std140) uniform Projection {
 
 layout(std140) uniform CloudInfo {
     vec4 CloudColor;
-    vec3 CloudOffset;
-    vec3 CellSize;
-    vec4 Params;   // x = box thickness (blocks), y = fade end distance, w = max tower height (blocks)
-    vec4 Weather;  // x = overcast factor (0 = clear, 1 = overcast)
-    vec4 DhInfo;   // x = framebuffer width, y = framebuffer height, z = LoD depth available (1) or not (0), w = LoD depth is reverse-Z (1) or forward-Z (0)
-    vec4 Occlusion; // x = world near, y = world far, z = LoD near, w = LoD far (-1 = unknown); used by the fragment shader to linearize both depth sources to view distances (declared here too so the block layout matches)
+    vec4 CloudOffset; // xyz = camera-relative grid origin, w = overcast factor (0 = clear, 1 = fully overcast)
+    vec4 Params;      // x = box thickness (blocks), y = fade end distance, z = cell size (blocks), w = max tower height (blocks)
+    vec4 LodDepth;    // Distant Horizons LoD depth: x = scale, y = bias, z = near, w = far; z = 0: not available
+    vec2 ScreenSize;
 };
 
 uniform isamplerBuffer VoxelData;
@@ -74,7 +72,7 @@ void main() {
     // box top as 16-bit fixed point (0.5 blocks per unit): low 3 bits live in
     // the flags texel, the next 5 in the mid texel, the top 8 in the last
     // texel (mask the signed texel back to 0..255 before shifting)
-    int heightQ = ((heightHigh & 255) << 8) | ((heightMid & 248) >> 3 << 3) | ((dirAndFlags & 56) >> 3);
+    int heightQ = ((heightHigh & 255) << 8) | (heightMid & 248) | ((dirAndFlags & 56) >> 3);
     float topY = float(heightQ) * 0.5;
 
     vec3 faceVertex = vertices[(direction * 4) + quadVertex];
@@ -84,10 +82,10 @@ void main() {
     // on the CPU - deliberately not quantized to stepped levels)
 
     vec3 pos = vec3(
-        faceVertex.x * CellSize.x + float(cellX) * CellSize.x,
+        (faceVertex.x + float(cellX)) * Params.z,
         faceVertex.y * topY,
-        faceVertex.z * CellSize.z + float(cellZ) * CellSize.z
-    ) + CloudOffset;
+        (faceVertex.z + float(cellZ)) * Params.z
+    ) + CloudOffset.xyz;
     // pos is camera-relative and ModelViewMat is the rotation-only position
     // matrix, so this is exactly the view-space position the projection
     // consumes (identical to how the terrain shaders place their vertices)
@@ -109,7 +107,7 @@ void main() {
     // the whole underside gets an extra darkening pass while overcast so stormy
     // clouds never show the strong clear-sky white. CloudColor.rgb arrives
     // pre-tinted by the CPU with the single global overcast factor.
-    float overcast = Weather.x;
+    float overcast = CloudOffset.w;
     float heightNorm = clamp(topY / max(Params.x + Params.w, 1.0), 0.0, 1.0);
     float shade = 1.0;
     if (direction == 0 /* DOWN */) {

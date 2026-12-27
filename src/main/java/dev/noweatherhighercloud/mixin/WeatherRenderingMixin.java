@@ -44,10 +44,11 @@ public abstract class WeatherRenderingMixin {
 
     /**
      * right after {@code state.intensity} is assigned from the (altitude-
-     * faded) rain gradient: inside a cloud, a positive intensity is supplied
-     * even on clear days, so snow keeps falling there; in storms the real
-     * pre-fade gradient is used, so the snow inside the cloud stays
-     * weather-reactive.
+     * faded) rain gradient: inside a cloud it is replaced by the pre-fade
+     * gradient, but at least {@link #INSIDE_SNOW_INTENSITY}. snow thus falls
+     * there even on clear days, stays weather-reactive in storms, and does
+     * not thin out while climbing through the altitude fade band (which is
+     * placed inside the clouds precisely so that this snow masks it).
      *
      * the handler must declare every parameter of the target method, in
      * order, followed by the CallbackInfo - only {@code state} is used.
@@ -57,7 +58,7 @@ public abstract class WeatherRenderingMixin {
                     opcode = Opcodes.PUTFIELD, shift = At.Shift.AFTER))
     private void noweatherhighercloud$boostInsideSnow(World world, int ticks, float tickProgress,
                                                        Vec3d cameraPos, WeatherRenderState state, CallbackInfo ci) {
-        if (state.intensity <= 0.0f && CloudManager.isCameraInsideCloud()) {
+        if (CloudManager.isCameraInsideCloud()) {
             state.intensity = Math.max(WeatherControl.rawRainGradient(), INSIDE_SNOW_INTENSITY);
         }
     }

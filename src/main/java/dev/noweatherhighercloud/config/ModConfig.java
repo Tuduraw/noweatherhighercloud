@@ -121,7 +121,7 @@ public class ModConfig {
         /** raymarch quality, mainly affects the VOLUMETRIC style */
         public Quality quality = Quality.MEDIUM;
 
-        /** noise seed; 0 = derived from the world seed */
+        /** noise seed; 0 = built-in default (the world seed is not known client-side) */
         public long seed = 0;
 
         /**

@@ -1,14 +1,13 @@
 package dev.noweatherhighercloud.cloud;
 
 import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.buffers.Std140Builder;
 import com.mojang.blaze3d.buffers.Std140SizeCalculator;
 import com.mojang.blaze3d.pipeline.BlendFunction;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.platform.DepthTestFunction;
+import com.mojang.blaze3d.systems.RenderPass;
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.textures.AddressMode;
 import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import com.mojang.blaze3d.vertex.VertexFormat;
@@ -26,20 +25,19 @@ import net.minecraft.util.Identifier;
 import net.minecraft.util.math.Vec3d;
 import org.joml.Matrix4d;
 import org.joml.Matrix4f;
-import org.joml.Vector3f;
 import org.jspecify.annotations.Nullable;
 
-import java.util.OptionalDouble;
 import java.util.OptionalInt;
+import java.util.SplittableRandom;
 
 /**
  * screen-space raymarched volumetric clouds.
  *
  * draws one fullscreen triangle after the scene: a fragment shader marches a
  * ray through the cloud slab, shapes it with 3D FBM noise, lights it with a
- * cheap multi-step sun shadow and occludes it against the real scene depth
- * (unprojected through the split InvProj / RotT / CamPos reconstruction below),
- * so clouds correctly appear behind terrain.
+ * cheap multi-step sun shadow and stops at the real scene depth (unprojected
+ * through the split InvProj / RotT / CamPos reconstruction below), so clouds
+ * correctly appear behind terrain and in front of it.
  *
  * the projection and position matrices handed to {@link #render} must be the
  * exact ones GameRenderer / WorldRenderer used for the world geometry (the
@@ -52,67 +50,67 @@ import java.util.OptionalInt;
  *
  * when Distant Horizons is present, its LoD depth texture (which never reaches
  * the main depth buffer) is combined with the scene depth via a min(), so
- * clouds also correctly hide behind LoD terrain. the LoD buffer may use the
- * opposite (reverse-Z) depth convention; lodReverseZ carries the conversion
- * factor resolved by {@link DhDepthBridge#depthReverseZ()}.
+ * clouds also correctly hide behind LoD terrain.
  */
 public class VolumetricCloudRenderer {
     private static final int UBO_SIZE = new Std140SizeCalculator()
             .putMat4f()   // InvProj: inverse world projection (bob/tilt/nausea baked in), camera-independent
             .putMat4f()   // RotT: transpose of the rotation-only position matrix (world = CamPos + RotT * view)
-            .putVec3()    // CamPos
+            .putVec4()    // CamPos: xyz = camera position, w = overcast factor (0 = clear, 1 = overcast)
             .putVec4()    // CloudA: height, thickness, coverage, density
-            .putVec4()    // CloudB: time, sunDir.xyz
             .putVec4()    // Misc: steps, noiseFreq, alphaScale, maxDist
-            .putVec4()    // Weather: x = overcast factor (0 = clear, 1 = overcast)
-            .putVec4()    // DhInfo: framebuffer width, height, LoD depth available (1/0), LoD reverse-Z flag (1/0)
-            .putVec4()    // Occlusion: world near, world far, LoD near, LoD far (-1 = unknown); the
-                           // LoD pair converts LoD window depth to a view distance
+            .putVec4()    // LodDepth: scale, bias, near, far (near 0 = no LoD depth; see LodDepth)
+            .putVec2()    // NoiseOffset: wind drift + seed offset
             .get();
 
-    private static final Vector3f SUN_DIR = new Vector3f(0.45f, 0.75f, 0.3f).normalize();
+    /** noise frequency; matches the VOXEL renderer's 200-block FEATURE size so
+     *  both styles show clouds of comparable size */
+    private static final float NOISE_FREQ = 1.0f / 200.0f;
 
-    private final RenderPipeline pipeline;
+    /** shared by all instances, see {@link VoxelCloudRenderer}'s pipeline */
+    private static final RenderPipeline PIPELINE = RenderPipeline.builder()
+            .withVertexShader(Identifier.of(NoWeatherHigherCloud.MOD_ID, "core/nhc_volumetric_clouds"))
+            .withFragmentShader(Identifier.of(NoWeatherHigherCloud.MOD_ID, "core/nhc_volumetric_clouds"))
+            .withBlend(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA)
+            .withVertexFormat(VertexFormats.EMPTY, VertexFormat.DrawMode.TRIANGLES)
+            .withUniform("CloudParams", UniformType.UNIFORM_BUFFER)
+            .withSampler("SceneDepth")
+            .withSampler("DhDepth")
+            // no hardware depth test: it can only accept or reject whole
+            // pixels, but terrain behind a cloud must end the march, not
+            // remove the cloud in front of it. the shader samples the depth.
+            .withDepthTestFunction(DepthTestFunction.NO_DEPTH_TEST)
+            .withDepthWrite(false)
+            .withCull(false)
+            .withLocation(Identifier.of(NoWeatherHigherCloud.MOD_ID, "pipeline/nhc_volumetric_clouds"))
+            .build();
+
     private final ModConfig.Clouds config;
     private final MappableRingBuffer paramsBuffer;
-    @Nullable
-    private GpuSampler depthSampler;
-    /** wind time of the last rendered frame (CloudB.x); kept for {@link #isInside} */
-    private float lastTime;
+    /** noise-space offset selecting this seed's part of the (fixed) noise field */
+    private final float seedOffsetX;
+    private final float seedOffsetZ;
+    /** seed offset plus the wind drift of the last rendered frame; also used by {@link #isInside} */
+    private float noiseOffsetX;
+    private float noiseOffsetZ;
 
-    public VolumetricCloudRenderer(long seed, ModConfig.Clouds config) {
+    public VolumetricCloudRenderer(ModConfig.Clouds config) {
         this.config = config;
-        this.pipeline = RenderPipeline.builder()
-                .withVertexShader(Identifier.of(NoWeatherHigherCloud.MOD_ID, "core/nhc_volumetric_clouds"))
-                .withFragmentShader(Identifier.of(NoWeatherHigherCloud.MOD_ID, "core/nhc_volumetric_clouds"))
-                .withBlend(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA)
-                .withVertexFormat(VertexFormats.EMPTY, VertexFormat.DrawMode.TRIANGLES)
-                .withUniform("CloudParams", UniformType.UNIFORM_BUFFER)
-                .withSampler("DhDepth")
-                // the fullscreen triangle sits exactly at the (extended) far
-                // plane (see nhc_volumetric_clouds.vsh: gl_Position.z = 1.0),
-                // so the LEQUAL hardware test hides the raymarched clouds
-                // wherever the scene depth buffer has anything (terrain,
-                // entities) - stable, sampler-free occlusion in the shared
-                // depth space created by GameRendererMixin's far-plane
-                // extension. depth stays unwritten (clouds must not hide
-                // anything drawn after them). DH LoD terrain never reaches
-                // the main depth buffer, so the LoD depth stays a manual
-                // test in the fragment shader.
-                .withDepthTestFunction(DepthTestFunction.LEQUAL_DEPTH_TEST)
-                .withDepthWrite(false)
-                .withCull(false)
-                .withLocation(Identifier.of(NoWeatherHigherCloud.MOD_ID, "pipeline/nhc_volumetric_clouds"))
-                .build();
-        this.paramsBuffer = new MappableRingBuffer(() -> "NHC Volumetric Params UBO", 130, UBO_SIZE);
+        if (config.seed == 0) {
+            this.seedOffsetX = 0.0f;
+            this.seedOffsetZ = 0.0f;
+        } else {
+            // kept below 1024 noise cells so float32 stays precise in the shader
+            SplittableRandom random = new SplittableRandom(config.seed);
+            this.seedOffsetX = (float) random.nextDouble(1024.0);
+            this.seedOffsetZ = (float) random.nextDouble(1024.0);
+        }
+        this.paramsBuffer = new MappableRingBuffer(() -> "NHC Volumetric Params UBO",
+                GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_MAP_WRITE, UBO_SIZE);
     }
 
     public void close() {
         this.paramsBuffer.close();
-        if (this.depthSampler != null) {
-            this.depthSampler.close();
-            this.depthSampler = null;
-        }
     }
 
     /**
@@ -120,28 +118,12 @@ public class VolumetricCloudRenderer {
      *                         the terrain depth buffer was written with
      * @param positionMatrix   the exact rotation-only camera matrix (positionMatrix)
      *                         the terrain depth buffer was written with
-     * @param lodDepthView     Distant Horizons' LoD depth texture view for this
-     *                         frame, or null when DH is absent/disabled (the shader
-     *                         then skips the LoD occlusion term entirely)
-     * @param lodReverseZ      depth convention of that view: 0.0 = forward-Z (empty
-     *                         = 1.0, same as the main depth buffer), 1.0 = reverse-Z
-     *                         (empty = 0.0; the shader converts with 1.0 - x before
-     *                         comparing). only meaningful when lodDepthView != null.
-     * @param dhNear           DH's own near clip plane in blocks (the projection DH
-     *                         wrote its depth buffer with), or a negative value when
-     *                         unknown (then the shader skips the LoD occlusion term)
-     * @param dhFar            DH's own far clip plane in blocks; see {@code dhNear}
+     * @param lodDepth         Distant Horizons' LoD depth for this frame, or null
+     *                         (the shader then skips the LoD occlusion term)
      */
     public void render(Camera camera, Matrix4f projectionMatrix, Matrix4f positionMatrix, double windOffset,
-                       @Nullable GpuTextureView lodDepthView, float lodReverseZ,
-                       float dhNear, float dhFar) {
+                       @Nullable LodDepth lodDepth) {
         Vec3d camPos = camera.getCameraPos();
-        // near/far of the (already far-plane-extended) world projection: the
-        // shader converts the LoD window depth to a physical view distance
-        // with DH's pair and compares it against the ray distance; the main
-        // depth buffer is handled by the hardware depth test now.
-        // null = unparseable matrix = skip the LoD occlusion term.
-        float[] nearFar = VoxelCloudRenderer.extractNearFar(projectionMatrix);
         Framebuffer framebuffer = MinecraftClient.getInstance().getFramebuffer();
         GpuTextureView colorView = framebuffer.getColorAttachmentView();
         GpuTextureView depthView = framebuffer.getDepthAttachmentView();
@@ -167,77 +149,49 @@ public class VolumetricCloudRenderer {
         // splitting it keeps every uploaded entry small: InvProj is inverted in
         // double precision here (entries stay O(1/near) ~ 10, camera position
         // independent), RotT is exactly orthonormal, and the residual float32
-        // cancellation at the far plane only rescales the unprojected vector
-        // radially, which the shader's normalize() removes exactly - the ray
-        // direction is now camera-position independent, so the clouds stay
+        // cancellation at the far plane only affects w, which the ray direction
+        // does not use - it is camera-position independent, so the clouds stay
         // world-anchored like the VOXEL style does.
-        Matrix4d invProj = new Matrix4d(projectionMatrix).invert(new Matrix4d());
+        Matrix4f invProj = new Matrix4f(new Matrix4d(projectionMatrix).invert());
         Matrix4f rotT = new Matrix4f(positionMatrix).transpose();
-
-        float cx = (float) camPos.x;
-        float cy = (float) camPos.y;
-        float cz = (float) camPos.z;
-
-        if (this.depthSampler == null) {
-            this.depthSampler = RenderSystem.getDevice().createSampler(
-                    AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE,
-                    FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
-        }
 
         int steps = switch (this.config.quality) {
             case LOW -> 24;
             case MEDIUM -> 48;
             case HIGH -> 96;
         };
-        float maxDist = (float) this.config.renderDistance;
-        // no wrap on the wind time: the VOXEL renderer's drift is unbounded and
-        // continuous, and a modulo here would make the whole cloud layer jump
-        // to a different noise pattern when it rolls over. float32 keeps plenty
-        // of precision for any realistic session length.
-        this.lastTime = (float) windOffset;
+        // wind drift at the VOXEL renderer's world-space rates (1.0x in x, 0.35x
+        // in z), so switching styles keeps the clouds moving at the same speed.
+        // no wrap: a modulo here would make the whole cloud layer jump to a
+        // different noise pattern when it rolls over.
+        this.noiseOffsetX = this.seedOffsetX + (float) (windOffset * NOISE_FREQ);
+        this.noiseOffsetZ = this.seedOffsetZ + (float) (windOffset * 0.35 * NOISE_FREQ);
 
         this.paramsBuffer.rotate();
         try (GpuBuffer.MappedView mapped = RenderSystem.getDevice().createCommandEncoder()
                 .mapBuffer(this.paramsBuffer.getBlocking(), false, true)) {
             Std140Builder.intoBuffer(mapped.data())
-                    .putMat4f(new Matrix4f(invProj))
+                    .putMat4f(invProj)
                     .putMat4f(rotT)
-                    .putVec3(cx, cy, cz)
+                    .putVec4((float) camPos.x, (float) camPos.y, (float) camPos.z, WeatherControl.overcastFactor())
                     .putVec4((float) this.config.height, (float) this.config.thickness,
                             WeatherControl.effectiveCoverage(this.config), this.config.density)
-                    .putVec4(this.lastTime, SUN_DIR.x, SUN_DIR.y, SUN_DIR.z)
-                    // noise frequency 1/200 matches the VOXEL renderer's FEATURE
-                    // (200-block noise features) so both styles show clouds of
-                    // comparable size; Misc.z carries the per-style
-                    // volumetricDensity multiplier (opacity/density scale)
-                    .putVec4(steps, 1.0f / 200.0f, (float) this.config.volumetricDensity, maxDist)
-                    .putVec4(WeatherControl.overcastFactor(), 0.0f, 0.0f, 0.0f)
-                    .putVec4(framebuffer.textureWidth, framebuffer.textureHeight,
-                            lodDepthView != null ? 1.0f : 0.0f, lodReverseZ)
-                    // the two near/far pairs the shader needs to linearize
-                    // the main depth and the LoD depth to view distances;
-                    // -1 = unknown / unparseable = skip that occlusion term
-                    .putVec4(nearFar != null ? nearFar[0] : -1.0f,
-                            nearFar != null ? nearFar[1] : -1.0f, dhNear, dhFar);
+                    .putVec4(steps, NOISE_FREQ, (float) this.config.volumetricDensity,
+                            (float) this.config.renderDistance)
+                    .putVec4(LodDepth.uniform(lodDepth))
+                    .putVec2(this.noiseOffsetX, this.noiseOffsetZ);
         }
 
-        // color AND depth attached (OptionalDouble.empty() keeps the depth
-        // contents, never clears or writes them) so the pipeline's LEQUAL
-        // test can hide the far-plane quad behind terrain and entities.
-        //
-        // DhDepth carries Distant Horizons' LoD depth so clouds also hide
-        // behind LoD mountains, which never reach the main depth buffer. the
-        // LoD buffer may use the opposite (reverse-Z) depth convention; the
-        // shader converts it with the DhInfo.w factor before the min(). when
-        // DH is absent the main depth view is bound instead and DhInfo.z = 0
-        // skips the LoD term, making the min() a no-op.
-        try (com.mojang.blaze3d.systems.RenderPass renderPass = RenderSystem.getDevice()
+        // color-only pass on purpose: the shader samples the scene depth, and a
+        // texture must not be sampled while it is attached to the same pass
+        GpuSampler sampler = RenderSystem.getSamplerCache().get(FilterMode.NEAREST);
+        try (RenderPass renderPass = RenderSystem.getDevice()
                 .createCommandEncoder()
-                .createRenderPass(() -> "NHC Volumetric Clouds", colorView, OptionalInt.empty(),
-                        depthView, OptionalDouble.empty())) {
-            renderPass.setPipeline(this.pipeline);
+                .createRenderPass(() -> "NHC Volumetric Clouds", colorView, OptionalInt.empty())) {
+            renderPass.setPipeline(PIPELINE);
             renderPass.setUniform("CloudParams", this.paramsBuffer.getBlocking());
-            renderPass.bindTexture("DhDepth", lodDepthView != null ? lodDepthView : depthView, this.depthSampler);
+            renderPass.bindTexture("SceneDepth", depthView, sampler);
+            renderPass.bindTexture("DhDepth", lodDepth != null ? lodDepth.view() : depthView, sampler);
             renderPass.draw(0, 3);
         }
     }
@@ -249,28 +203,19 @@ public class VolumetricCloudRenderer {
      * follows the raymarched shapes. GPU/CPU float evaluation can differ by
      * an ulp or two, which only matters exactly at cloud edges.
      */
-    public boolean isInside(double x, double y, double z) {
-        float h = (float) ((y - this.config.height) / this.config.thickness);
+    public boolean isInside(Vec3d pos) {
+        float h = (float) ((pos.y - this.config.height) / this.config.thickness);
         if (h <= 0.0f || h >= 1.0f) {
             return false;
         }
-        float freq = 1.0f / 200.0f; // Misc.y in the shader (matches VOXEL FEATURE)
-        // wind rates must match the shader's q.x / q.z offsets (VOXEL-aligned)
-        float qx = (float) x * freq + this.lastTime * 0.005f;
-        float qy = (float) y * freq;
-        float qz = (float) z * freq + this.lastTime * 0.00175f;
-        float base = fbm(qx, qy, qz);
+        float base = fbm((float) pos.x * NOISE_FREQ + this.noiseOffsetX,
+                (float) pos.y * NOISE_FREQ,
+                (float) pos.z * NOISE_FREQ + this.noiseOffsetZ);
         // puffy vertical profile, same as the shader
-        float profile = smoothstep(0.0f, 0.25f, h) * (1.0f - smoothstep(0.7f, 1.0f, h));
+        float profile = WeatherControl.smoothstep(h / 0.25f) * (1.0f - WeatherControl.smoothstep((h - 0.7f) / 0.3f));
         float cover = 1.0f - WeatherControl.effectiveCoverage(this.config);
         float d = Math.max((base - cover) * profile, 0.0f) * (1.0f + this.config.density * 4.0f);
         return d > 0.01f; // same threshold the shader march uses
-    }
-
-    private static float smoothstep(float e0, float e1, float x) {
-        float t = (x - e0) / (e1 - e0);
-        t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-        return t * t * (3.0f - 2.0f * t);
     }
 
     private static float frac(float v) {
