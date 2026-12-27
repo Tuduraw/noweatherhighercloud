@@ -27,11 +27,6 @@ dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-
-    // Fabric Loader alone does not expose a mod's assets/ folder to the game:
-    // without this module neither the cloud shaders nor the translations load.
-    // it is bundled (jar-in-jar), so users still need no separate Fabric API.
-    include modImplementation(fabricApi.module("fabric-resource-loader-v1", project.fabric_api_version))
 }
 
 java {
