@@ -18,6 +18,22 @@ public class ConfigManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(NoWeatherHigherCloud.MOD_ID);
     private static final String FILE_NAME = "noweatherhighercloud.json";
 
+    /** hard limits of the free-form numeric settings (JSON and settings screen) */
+    public static final double HEIGHT_MIN = 0.0;
+    public static final double HEIGHT_MAX = 65536.0;
+    public static final double THICKNESS_MIN = 4.0;
+    public static final double THICKNESS_MAX = 4096.0;
+    public static final double TOWER_MIN = 0.0;
+    public static final double TOWER_MAX = 4096.0;
+    /**
+     * the voxel renderer scales its cell size with the distance (LOD) so the
+     * rebuild cost stays bounded; the volumetric renderer scales its raymarch
+     * step count adaptively. very long distances are most useful together
+     * with LoD-style rendering mods.
+     */
+    public static final int RENDER_DISTANCE_MIN = 32;
+    public static final int RENDER_DISTANCE_MAX = 65536;
+
     private static ModConfig config = new ModConfig();
     private static Path configPath;
     private static long lastKnownModified;
@@ -45,20 +61,23 @@ public class ConfigManager {
                 lastKnownModified = Files.getLastModifiedTime(configPath).toMillis();
                 String json = Files.readString(configPath);
                 ModConfig parsed = ModConfig.GSON.fromJson(json, ModConfig.class);
-                config = parsed != null ? parsed : new ModConfig();
+                if (parsed == null) {
+                    parsed = new ModConfig(); // empty file
+                }
+                sanitize(parsed);
+                config = parsed;
                 LOGGER.info("Loaded config from {}", configPath);
             } else {
-                config = new ModConfig();
                 if (configPath != null) {
                     save();
                 }
                 LOGGER.info("Created default config at {}", configPath);
             }
         } catch (Exception e) {
-            LOGGER.error("Failed to read config {}, falling back to defaults", configPath, e);
-            config = new ModConfig();
+            // a typo made while hand-editing must not throw away the running
+            // settings (at startup these are still the defaults)
+            LOGGER.error("Failed to read config {}, keeping the current settings", configPath, e);
         }
-        sanitize();
     }
 
     public static void save() {
@@ -114,48 +133,30 @@ public class ConfigManager {
         LOGGER.info("Config updated from the in-game settings screen");
     }
 
-    private static void sanitize() {
-        if (config == null) config = new ModConfig();
-        sanitize(config);
-    }
-
     private static void sanitize(ModConfig cfg) {
         if (cfg.weather == null) cfg.weather = new ModConfig.Weather();
         if (cfg.clouds == null) cfg.clouds = new ModConfig.Clouds();
-        int rd = cfg.clouds.renderDistance;
-        if (rd < 32 || rd > 65536) {
-            LOGGER.warn("clouds.renderDistance {} is out of range (32..65536) and was clamped", rd);
+        ModConfig.Clouds clouds = cfg.clouds;
+        int rd = clouds.renderDistance;
+        clouds.renderDistance = Math.clamp(rd, RENDER_DISTANCE_MIN, RENDER_DISTANCE_MAX);
+        if (clouds.renderDistance != rd) {
+            LOGGER.warn("clouds.renderDistance {} is out of range ({}..{}) and was clamped",
+                    rd, RENDER_DISTANCE_MIN, RENDER_DISTANCE_MAX);
         }
-        // upper bound 65536: the voxel renderer scales its cell size with the
-        // distance (LOD) so the rebuild cost stays bounded; the volumetric
-        // renderer scales its raymarch step count adaptively. very long
-        // distances are most useful together with LoD-style rendering mods.
-        cfg.clouds.renderDistance = clampInt(rd, 32, 65536);
-        cfg.clouds.coverage = clamp01(cfg.clouds.coverage);
-        cfg.clouds.density = clamp01(cfg.clouds.density);
-        cfg.clouds.overcastCoverage = clamp01(cfg.clouds.overcastCoverage);
-        cfg.clouds.overcastVariation = clamp01(cfg.clouds.overcastVariation);
-        // sanity bounds for the free-form numeric fields (the settings screen
-        // allows typing values beyond the slider ranges, up to these limits)
-        cfg.clouds.height = clampDouble(cfg.clouds.height, 0.0, 65536.0);
-        cfg.clouds.thickness = clampDouble(cfg.clouds.thickness, 4.0, 4096.0);
-        cfg.clouds.towerHeight = clampDouble(cfg.clouds.towerHeight, 0.0, 4096.0);
-        cfg.clouds.volumetricDensity = clampDouble(cfg.clouds.volumetricDensity, 0.1, 4.0);
+        clouds.coverage = (float) clamp(clouds.coverage, 0.0, 1.0);
+        clouds.density = (float) clamp(clouds.density, 0.0, 1.0);
+        clouds.overcastCoverage = (float) clamp(clouds.overcastCoverage, 0.0, 1.0);
+        clouds.overcastVariation = (float) clamp(clouds.overcastVariation, 0.0, 1.0);
+        clouds.height = clamp(clouds.height, HEIGHT_MIN, HEIGHT_MAX);
+        clouds.thickness = clamp(clouds.thickness, THICKNESS_MIN, THICKNESS_MAX);
+        clouds.towerHeight = clamp(clouds.towerHeight, TOWER_MIN, TOWER_MAX);
+        clouds.volumetricDensity = clamp(clouds.volumetricDensity, 0.1, 4.0);
         if (cfg.weather.clearGradientBlocks < 0) cfg.weather.clearGradientBlocks = 0;
-        if (cfg.clouds.style == null) cfg.clouds.style = ModConfig.Style.VOXEL;
-        if (cfg.clouds.quality == null) cfg.clouds.quality = ModConfig.Quality.MEDIUM;
+        if (clouds.style == null) clouds.style = ModConfig.Style.VOXEL;
+        if (clouds.quality == null) clouds.quality = ModConfig.Quality.MEDIUM;
     }
 
-    private static int clampInt(int v, int min, int max) {
-        return v < min ? min : (v > max ? max : v);
-    }
-
-    private static double clampDouble(double v, double min, double max) {
-        if (Double.isNaN(v)) return min;
-        return v < min ? min : (v > max ? max : v);
-    }
-
-    private static float clamp01(float v) {
-        return v < 0 ? 0 : (v > 1 ? 1 : v);
+    private static double clamp(double v, double min, double max) {
+        return Double.isNaN(v) ? min : Math.clamp(v, min, max);
     }
 }

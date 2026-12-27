@@ -2,16 +2,14 @@ package dev.noweatherhighercloud.client;
 
 import dev.noweatherhighercloud.config.ConfigManager;
 import dev.noweatherhighercloud.config.ModConfig;
-import net.minecraft.client.gui.Drawable;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.Element;
-import net.minecraft.client.gui.Selectable;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
+import net.minecraft.client.gui.widget.ClickableWidget;
 import net.minecraft.client.gui.widget.CyclingButtonWidget;
 import net.minecraft.client.gui.widget.SliderWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
-import net.minecraft.client.gui.widget.Widget;
 import net.minecraft.client.resource.language.I18n;
 import net.minecraft.screen.ScreenTexts;
 import net.minecraft.text.Text;
@@ -21,6 +19,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
 import java.util.function.Function;
@@ -53,16 +52,6 @@ public class CloudSettingsScreen extends Screen {
     private static final int ROWS = 11;
     private static final int CONTENT_H = ROWS * ROW_PITCH - (ROW_PITCH - 20);
     private static final int SCROLL_STEP = 28;
-
-    /** hard limits for manual entry; must match ConfigManager.sanitize */
-    private static final double HEIGHT_MIN = 0.0;
-    private static final double HEIGHT_MAX = 65536.0;
-    private static final double THICKNESS_MIN = 4.0;
-    private static final double THICKNESS_MAX = 4096.0;
-    private static final double TOWER_MIN = 0.0;
-    private static final double TOWER_MAX = 4096.0;
-    private static final double RD_MIN = 32.0;
-    private static final double RD_MAX = 65536.0;
 
     /** deep copy of the live config; committed via ConfigManager.apply on close */
     private final ModConfig config;
@@ -128,61 +117,60 @@ public class CloudSettingsScreen extends Screen {
         int right = left + COLUMN_W + PANEL_PADDING;
 
         // left column: toggles and mode pickers (rows 0..7)
-        addRow(toggle(left, this.contentTop, Text.translatable("noweatherhighercloud.settings.enabled"),
+        addRow(toggle(left, Text.translatable("noweatherhighercloud.settings.enabled"),
                 clouds.enabled, v -> clouds.enabled = v), 0);
-        addRow(cycle(left, this.contentTop + ROW_PITCH, Text.translatable("noweatherhighercloud.settings.style"),
+        addRow(cycle(left, Text.translatable("noweatherhighercloud.settings.style"),
                 clouds.style, ModConfig.Style.values(),
                 s -> Text.translatable("noweatherhighercloud.settings.style." + s.name().toLowerCase(Locale.ROOT)),
                 v -> clouds.style = v), 1);
-        addRow(cycle(left, this.contentTop + 2 * ROW_PITCH, Text.translatable("noweatherhighercloud.settings.quality"),
+        addRow(cycle(left, Text.translatable("noweatherhighercloud.settings.quality"),
                 clouds.quality, ModConfig.Quality.values(),
                 q -> Text.translatable("noweatherhighercloud.settings.quality." + q.name().toLowerCase(Locale.ROOT)),
                 v -> clouds.quality = v), 2);
-        addRow(toggle(left, this.contentTop + 3 * ROW_PITCH, Text.translatable("noweatherhighercloud.settings.weatherReactive"),
+        addRow(toggle(left, Text.translatable("noweatherhighercloud.settings.weatherReactive"),
                 clouds.weatherReactive, v -> clouds.weatherReactive = v), 3);
-        addRow(toggle(left, this.contentTop + 4 * ROW_PITCH, Text.translatable("noweatherhighercloud.settings.biomeWeather"),
+        addRow(toggle(left, Text.translatable("noweatherhighercloud.settings.biomeWeather"),
                 clouds.biomeWeather, v -> clouds.biomeWeather = v), 4);
-        addRow(toggle(left, this.contentTop + 5 * ROW_PITCH, Text.translatable("noweatherhighercloud.settings.snowInside"),
+        addRow(toggle(left, Text.translatable("noweatherhighercloud.settings.snowInside"),
                 clouds.snowInside, v -> clouds.snowInside = v), 5);
-        addRow(toggle(left, this.contentTop + 6 * ROW_PITCH, Text.translatable("noweatherhighercloud.settings.hideVanillaClouds"),
+        addRow(toggle(left, Text.translatable("noweatherhighercloud.settings.hideVanillaClouds"),
                 clouds.hideVanillaClouds, v -> clouds.hideVanillaClouds = v), 6);
-        addRow(toggle(left, this.contentTop + 7 * ROW_PITCH, Text.translatable("noweatherhighercloud.settings.lodOcclusion"),
+        addRow(toggle(left, Text.translatable("noweatherhighercloud.settings.lodOcclusion"),
                 clouds.lodOcclusion, v -> clouds.lodOcclusion = v), 7);
 
         // right column: numeric settings (rows 0..10)
-        int r = this.contentTop;
-        addNumberRow(right, 0, 64, 512, HEIGHT_MIN, HEIGHT_MAX, clouds.height,
+        addNumberRow(right, 0, 64, 512, ConfigManager.HEIGHT_MIN, ConfigManager.HEIGHT_MAX, clouds.height,
                 "noweatherhighercloud.settings.height", INTEGER_FORMAT, v -> clouds.height = v);
-        addNumberRow(right, 1, 8, 256, THICKNESS_MIN, THICKNESS_MAX, clouds.thickness,
+        addNumberRow(right, 1, 8, 256, ConfigManager.THICKNESS_MIN, ConfigManager.THICKNESS_MAX, clouds.thickness,
                 "noweatherhighercloud.settings.thickness", INTEGER_FORMAT, v -> clouds.thickness = v);
-        addRow(new ValueSlider(right, r + 2 * ROW_PITCH, COLUMN_W, 0, 100, clouds.coverage * 100.0,
+        addRow(new ValueSlider(right, COLUMN_W, 0, 100, clouds.coverage * 100.0,
                 "noweatherhighercloud.settings.coverage", PERCENT_FORMAT,
                 v -> clouds.coverage = (float) (v / 100.0)), 2);
-        addRow(new ValueSlider(right, r + 3 * ROW_PITCH, COLUMN_W, 0, 100, clouds.density * 100.0,
+        addRow(new ValueSlider(right, COLUMN_W, 0, 100, clouds.density * 100.0,
                 "noweatherhighercloud.settings.density", PERCENT_FORMAT,
                 v -> clouds.density = (float) (v / 100.0)), 3);
-        addRow(new ValueSlider(right, r + 4 * ROW_PITCH, COLUMN_W, 0, 100, clouds.overcastCoverage * 100.0,
+        addRow(new ValueSlider(right, COLUMN_W, 0, 100, clouds.overcastCoverage * 100.0,
                 "noweatherhighercloud.settings.overcastCoverage", PERCENT_FORMAT,
                 v -> clouds.overcastCoverage = (float) (v / 100.0)), 4);
-        addRow(new ValueSlider(right, r + 5 * ROW_PITCH, COLUMN_W, 0, 100, clouds.overcastVariation * 100.0,
+        addRow(new ValueSlider(right, COLUMN_W, 0, 100, clouds.overcastVariation * 100.0,
                 "noweatherhighercloud.settings.overcastVariation", PERCENT_FORMAT,
                 v -> clouds.overcastVariation = (float) (v / 100.0)), 5);
-        addNumberRow(right, 6, 0, 512, TOWER_MIN, TOWER_MAX, clouds.towerHeight,
+        addNumberRow(right, 6, 0, 512, ConfigManager.TOWER_MIN, ConfigManager.TOWER_MAX, clouds.towerHeight,
                 "noweatherhighercloud.settings.towerHeight", INTEGER_FORMAT, v -> clouds.towerHeight = v);
-        addNumberRow(right, 7, 64, 2048, RD_MIN, RD_MAX, clouds.renderDistance,
+        addNumberRow(right, 7, 64, 2048, ConfigManager.RENDER_DISTANCE_MIN, ConfigManager.RENDER_DISTANCE_MAX, clouds.renderDistance,
                 "noweatherhighercloud.settings.renderDistance", INTEGER_FORMAT,
                 v -> clouds.renderDistance = (int) Math.round(v));
         // wind speed is stored as a double in 0..2; the slider works in 0..20 (0.1 steps)
-        addRow(new ValueSlider(right, r + 8 * ROW_PITCH, COLUMN_W, 0, 20, clouds.windSpeed * 10.0,
+        addRow(new ValueSlider(right, COLUMN_W, 0, 20, clouds.windSpeed * 10.0,
                 "noweatherhighercloud.settings.windSpeed", v -> String.format(Locale.ROOT, "%.1f", v / 10.0),
                 v -> clouds.windSpeed = v / 10.0), 8);
         // volumetric density multiplier: 0.1..4.0 in 0.1 steps (slider works 1..40)
-        addRow(new ValueSlider(right, r + 9 * ROW_PITCH, COLUMN_W, 1, 40, clouds.volumetricDensity * 10.0,
+        addRow(new ValueSlider(right, COLUMN_W, 1, 40, clouds.volumetricDensity * 10.0,
                 "noweatherhighercloud.settings.volumetricDensity", v -> String.format(Locale.ROOT, "%.1f", v / 10.0),
                 v -> clouds.volumetricDensity = v / 10.0), 9);
-        this.seedField = new TextFieldWidget(this.textRenderer, right + 40, r + 10 * ROW_PITCH,
+        this.seedField = new TextFieldWidget(this.textRenderer, right + 40, 0,
                 COLUMN_W - 40, 20, Text.translatable("noweatherhighercloud.settings.seed"));
-        this.seedField.setMaxLength(19);
+        this.seedField.setMaxLength(20); // Long.MIN_VALUE including the sign
         this.seedField.setText(String.valueOf(clouds.seed));
         addRow(this.seedField, 10);
 
@@ -203,6 +191,11 @@ public class CloudSettingsScreen extends Screen {
      */
     private void commitFields() {
         for (ManualField mf : this.manualFields) {
+            // the fields show whole numbers: writing back an untouched one
+            // would round a fractional value from the JSON file
+            if (mf.field().getText().equals(mf.initialText())) {
+                continue;
+            }
             try {
                 double v = Double.parseDouble(mf.field().getText().trim());
                 mf.setter().accept(Math.max(mf.min(), Math.min(mf.max(), v)));
@@ -235,13 +228,22 @@ public class CloudSettingsScreen extends Screen {
         return true;
     }
 
-    /** repositions all content widgets according to the current scroll offset */
+    /**
+     * rows scrolled out of the panel are only clipped visually; without this
+     * they would still take clicks, including those meant for the Done button
+     */
+    @Override
+    public Optional<Element> hoveredElement(double mouseX, double mouseY) {
+        if (mouseY >= this.contentTop && mouseY < this.contentBottom) {
+            return super.hoveredElement(mouseX, mouseY);
+        }
+        return this.doneButton.isMouseOver(mouseX, mouseY) ? Optional.of(this.doneButton) : Optional.empty();
+    }
+
+    /** positions all content widgets vertically according to the current scroll offset */
     private void layoutContent() {
         for (ContentItem item : this.content) {
-            if (item.widget() instanceof Widget widget) {
-                widget.setPosition(widget.getX(),
-                        this.contentTop + item.row() * ROW_PITCH - this.scrollY);
-            }
+            item.widget().setY(this.contentTop + item.row() * ROW_PITCH - this.scrollY);
         }
     }
 
@@ -249,9 +251,10 @@ public class CloudSettingsScreen extends Screen {
     public void renderBackground(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
         context.fill(0, 0, this.width, this.height, 0x90000000);
         context.fill(this.panelX, this.panelTop, this.panelX + PANEL_W, this.panelBottom, 0xD014141A);
-        context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 8, 0xFFFFFF);
+        // text colors need an explicit alpha: 0xRRGGBB is fully transparent
+        context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 8, 0xFFFFFFFF);
         context.drawCenteredTextWithShadow(this.textRenderer,
-                Text.translatable("noweatherhighercloud.settings.hint"), this.width / 2, 19, 0xA0A0A0);
+                Text.translatable("noweatherhighercloud.settings.hint"), this.width / 2, 19, 0xFFA0A0A0);
         if (this.maxScroll > 0) {
             int areaH = this.contentBottom - this.contentTop;
             int thumbH = Math.max(18, areaH * areaH / CONTENT_H);
@@ -270,7 +273,7 @@ public class CloudSettingsScreen extends Screen {
         if (this.seedField != null) {
             context.drawTextWithShadow(this.textRenderer,
                     Text.translatable("noweatherhighercloud.settings.seed"),
-                    this.seedField.getX() - 40, this.seedField.getY() + 6, 0xFFFFFF);
+                    this.seedField.getX() - 40, this.seedField.getY() + 6, 0xFFFFFFFF);
         }
         super.render(context, mouseX, mouseY, deltaTicks);
         context.disableScissor();
@@ -279,7 +282,7 @@ public class CloudSettingsScreen extends Screen {
         this.doneButton.render(context, mouseX, mouseY, deltaTicks);
     }
 
-    private <T extends Element & Drawable & Selectable> void addRow(T widget, int row) {
+    private void addRow(ClickableWidget widget, int row) {
         addDrawableChild(widget);
         this.content.add(new ContentItem(widget, row));
     }
@@ -291,39 +294,38 @@ public class CloudSettingsScreen extends Screen {
     private void addNumberRow(int x, int row, double sliderMin, double sliderMax,
                               double hardMin, double hardMax, double current,
                               String labelKey, IntFunction<String> formatter, DoubleConsumer setter) {
-        int y = this.contentTop + row * ROW_PITCH;
-        ValueSlider slider = new ValueSlider(x, y, SLIDER_W, sliderMin, sliderMax, current,
+        ValueSlider slider = new ValueSlider(x, SLIDER_W, sliderMin, sliderMax, current,
                 labelKey, formatter, setter);
         addRow(slider, row);
         TextFieldWidget field = new TextFieldWidget(this.textRenderer,
-                x + SLIDER_W + FIELD_GAP, y, FIELD_W, 20, Text.empty());
+                x + SLIDER_W + FIELD_GAP, 0, FIELD_W, 20, Text.empty());
         field.setMaxLength(7);
         field.setText(formatter.apply((int) Math.round(current)));
         addRow(field, row);
         slider.linkField(field);
-        this.manualFields.add(new ManualField(field, setter, hardMin, hardMax));
+        this.manualFields.add(new ManualField(field, field.getText(), setter, hardMin, hardMax));
     }
 
-    private CyclingButtonWidget<Boolean> toggle(int x, int y, Text label, boolean value, Consumer<Boolean> setter) {
+    private CyclingButtonWidget<Boolean> toggle(int x, Text label, boolean value, Consumer<Boolean> setter) {
         return CyclingButtonWidget
                 .onOffBuilder(Text.translatable("options.on"), Text.translatable("options.off"), value)
-                .build(x, y, COLUMN_W, 20, label, (button, v) -> setter.accept(v));
+                .build(x, 0, COLUMN_W, 20, label, (button, v) -> setter.accept(v));
     }
 
-    private <T> CyclingButtonWidget<T> cycle(int x, int y, Text label, T value, T[] values,
+    private <T> CyclingButtonWidget<T> cycle(int x, Text label, T value, T[] values,
                                              Function<T, Text> valueText, Consumer<T> setter) {
         return CyclingButtonWidget.<T>builder(valueText, value)
                 .values(values)
-                .build(x, y, COLUMN_W, 20, label, (button, v) -> setter.accept(v));
+                .build(x, 0, COLUMN_W, 20, label, (button, v) -> setter.accept(v));
     }
 
     private static final IntFunction<String> INTEGER_FORMAT = v -> Integer.toString(v);
     private static final IntFunction<String> PERCENT_FORMAT = v -> v + "%";
 
-    private record ContentItem(Element widget, int row) {
+    private record ContentItem(ClickableWidget widget, int row) {
     }
 
-    private record ManualField(TextFieldWidget field, DoubleConsumer setter, double min, double max) {
+    private record ManualField(TextFieldWidget field, String initialText, DoubleConsumer setter, double min, double max) {
     }
 
     /**
@@ -341,9 +343,9 @@ public class CloudSettingsScreen extends Screen {
         @Nullable
         private TextFieldWidget field;
 
-        ValueSlider(int x, int y, int width, double min, double max, double current,
+        ValueSlider(int x, int width, double min, double max, double current,
                     String labelKey, IntFunction<String> formatter, DoubleConsumer setter) {
-            super(x, y, width, 20, Text.empty(),
+            super(x, 0, width, 20, Text.empty(),
                     // clamp for display only: an out-of-range configured value
                     // stays untouched until the slider is actually moved
                     Math.max(0.0, Math.min(1.0, (current - min) / (max - min))));
@@ -361,16 +363,21 @@ public class CloudSettingsScreen extends Screen {
 
         @Override
         protected void updateMessage() {
-            int rounded = (int) Math.round(this.min + this.value * (this.max - this.min));
-            this.message = Text.literal(I18n.translate(this.labelKey) + ": " + this.formatter.apply(rounded));
+            String text = this.formatter.apply(this.steppedValue());
+            this.message = Text.literal(I18n.translate(this.labelKey) + ": " + text);
             if (this.field != null) {
-                this.field.setText(this.formatter.apply(rounded));
+                this.field.setText(text);
             }
         }
 
         @Override
         protected void applyValue() {
-            this.setter.accept(this.min + this.value * (this.max - this.min));
+            this.setter.accept(this.steppedValue());
+        }
+
+        /** the value in whole steps, so what is stored is what the label shows */
+        private int steppedValue() {
+            return (int) Math.round(this.min + this.value * (this.max - this.min));
         }
     }
 }

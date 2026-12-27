@@ -5,7 +5,7 @@ import dev.noweatherhighercloud.config.ConfigManager;
 import dev.noweatherhighercloud.config.ModConfig;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.Camera;
-import net.minecraft.entity.Entity;
+import net.minecraft.util.math.Vec3d;
 import org.joml.Matrix4f;
 import org.jspecify.annotations.Nullable;
 
@@ -14,8 +14,8 @@ import org.jspecify.annotations.Nullable;
  *
  * all state lives here; the actual draw work is delegated to either the voxel
  * ("3D-ified vanilla") renderer or the volumetric (raymarched) renderer,
- * selectable through clouds.style. the renderers are (re)created whenever the
- * style, quality or seed changes, or when the config file is hot-reloaded.
+ * selectable through clouds.style. the renderer is recreated on every config
+ * change (settings screen or hot-reload).
  */
 public final class CloudManager {
     /** per-frame captures taken from WorldRenderer#render (see WorldRendererMixin) */
@@ -28,7 +28,7 @@ public final class CloudManager {
     private static Matrix4f positionMatrix;
 
     /** accumulated wind drift in blocks; advanced once per client tick */
-    private static volatile double windOffset;
+    private static double windOffset;
 
     /**
      * memoized result of {@link #isCameraInsideCloud()} for the current tick:
@@ -69,11 +69,7 @@ public final class CloudManager {
      * <p>both matrices are copied, not stored by reference: other mods on the
      * render thread (far-plane / view-distance patches) may mutate the
      * instances GameRenderer passes around between this capture and the
-     * frame-graph execution later in the same frame. the cloud passes parse
-     * near/far from and reconstruct their view-projection from these copies,
-     * so a mid-frame mutation cannot turn them into garbage halfway through
-     * the frame (which used to skip the extended far plane and corrupt the
-     * manual depth-occlusion space).</p>
+     * frame-graph execution later in the same frame.</p>
      */
     public static void onWorldRenderBegin(Camera camera, Matrix4f projectionMatrix, Matrix4f positionMatrix) {
         CloudManager.camera = camera;
@@ -100,20 +96,16 @@ public final class CloudManager {
         if (!cfg.enabled || !cfg.snowInside) {
             return false;
         }
-        Entity camera = MinecraftClient.getInstance().getCameraEntity();
         if (camera == null) {
             return false;
         }
-        double x = camera.getX();
-        double y = camera.getY();
-        double z = camera.getZ();
+        // the camera itself, not the entity it follows: the entity position is
+        // at its feet, and several blocks away in third person
+        Vec3d pos = camera.getCameraPos();
         if (voxelRenderer != null) {
-            return voxelRenderer.isInside(x, y, z);
+            return voxelRenderer.isInside(pos);
         }
-        if (volumetricRenderer != null) {
-            return volumetricRenderer.isInside(x, y, z);
-        }
-        return false;
+        return volumetricRenderer != null && volumetricRenderer.isInside(pos);
     }
 
     /**
@@ -134,61 +126,28 @@ public final class CloudManager {
             lastConfigRoot = root;
             ModConfig.Clouds cfg = root.clouds;
             if (cfg.style == ModConfig.Style.VOXEL) {
-                voxelRenderer = new VoxelCloudRenderer(resolveSeed(cfg), cfg);
+                voxelRenderer = new VoxelCloudRenderer(cfg);
             } else {
-                volumetricRenderer = new VolumetricCloudRenderer(resolveSeed(cfg), cfg);
+                volumetricRenderer = new VolumetricCloudRenderer(cfg);
             }
         }
         // Distant Horizons composites its LoD terrain without writing the main
-        // depth buffer, so clouds cannot be depth-occluded by LoD through the
-        // hardware depth test alone. DH keeps the LoD depth in its own FBO;
-        // when reachable (and enabled), it is handed to the renderers so they
-        // can occlude against it as well. null = plain main-depth occlusion.
+        // depth buffer, so clouds cannot be occluded by LoD through that
+        // alone. DH keeps the LoD depth in its own texture; when reachable
+        // (and enabled) it is handed to the renderers so they can occlude
+        // against it as well. null = plain main-depth occlusion.
         //
-        // altitude gate: once the camera reaches the BOTTOM of the cloud
-        // layer (entering the clouds is already "above the terrain"), the
-        // LoD depth comparison becomes unreliable at the huge
-        // cloud-to-terrain distances involved (clouds get wrongly hidden by
-        // the LoD surface below), so the LoD occlusion
-        // is disabled automatically there and re-enabled once the camera is
-        // back below the layer. a small hysteresis band prevents flipping
-        // every frame while hovering right at the boundary. main-depth
-        // occlusion by real terrain always stays active.
-        com.mojang.blaze3d.textures.GpuTextureView lodDepthView = null;
-        float lodReverseZ = 0.0f;
-        float dhNear = -1.0f;
-        float dhFar = -1.0f;
+        // altitude gate: from the bottom of the cloud layer upwards the LoD
+        // terrain lies below/behind the clouds, so the test is switched off
+        // there. a small hysteresis band prevents flipping every frame while
+        // hovering right at the boundary. main-depth occlusion by real
+        // terrain always stays active.
         lodAutoDisabled = isAboveCloudLayer(root.clouds, cam.getCameraPos().y, lodAutoDisabled);
-        if (root.clouds.enabled && root.clouds.lodOcclusion && !lodAutoDisabled) {
-            lodDepthView = DhDepthBridge.depthView();
-            if (lodDepthView != null) {
-                float reverseZ = DhDepthBridge.depthReverseZ();
-                if (reverseZ < 0.0f) {
-                    // the LoD depth buffer's convention could not be determined.
-                    // guessing wrong erases every cloud (an empty REVERSE_Z
-                    // buffer reads as "occluder at the near plane" everywhere),
-                    // so this frame falls back to main-depth occlusion.
-                    lodDepthView = null;
-                } else {
-                    lodReverseZ = reverseZ;
-                    // DH's depth buffer lives in its own projection space
-                    // (world projection copy with DH's clip planes), so the
-                    // shader can only compare it against the clouds after
-                    // linearizing both to view distances - which needs DH's
-                    // near/far. unknown planes = no comparable space = skip
-                    // LoD occlusion this frame instead of guessing.
-                    dhNear = DhDepthBridge.nearClipBlocks();
-                    dhFar = DhDepthBridge.farClipBlocks();
-                    if (!(dhNear > 0.0f) || !(dhFar > dhNear)) {
-                        lodDepthView = null;
-                    }
-                }
-            }
-        }
+        LodDepth lodDepth = root.clouds.lodOcclusion && !lodAutoDisabled ? DhDepthBridge.current() : null;
         if (voxelRenderer != null) {
-            voxelRenderer.render(cam, proj, pos, windOffset, lodDepthView, lodReverseZ, dhNear, dhFar);
+            voxelRenderer.render(cam, pos, windOffset, lodDepth);
         } else if (volumetricRenderer != null) {
-            volumetricRenderer.render(cam, proj, pos, windOffset, lodDepthView, lodReverseZ, dhNear, dhFar);
+            volumetricRenderer.render(cam, proj, pos, windOffset, lodDepth);
         }
     }
 
@@ -213,15 +172,6 @@ public final class CloudManager {
         double layerBottom = cfg.height;
         return wasDisabled ? cameraY > layerBottom - LOD_GATE_HYSTERESIS
                 : cameraY >= layerBottom;
-    }
-
-    private static long resolveSeed(ModConfig.Clouds cfg) {
-        if (cfg.seed != 0) {
-            return cfg.seed;
-        }
-        // World does not expose its seed client-side; use a stable default so the
-        // cloud layout is consistent across restarts. Set clouds.seed for variety.
-        return 0x5EEDC10DL;
     }
 
     private static void closeRenderers() {

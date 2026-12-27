@@ -78,15 +78,33 @@ public final class WeatherControl {
         if (gradient <= 0.0 || y <= cutoff - gradient) {
             return 1.0f;
         }
-        float t = (float) ((y - (cutoff - gradient)) / gradient);
-        // smoothstep
-        return 1.0f - t * t * (3.0f - 2.0f * t);
+        return 1.0f - smoothstep((float) ((y - (cutoff - gradient)) / gradient));
+    }
+
+    /** cubic ease of {@code t}, clamped to 0..1 */
+    public static float smoothstep(float t) {
+        t = Math.clamp(t, 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
     }
 
     /** fade factor based on the current camera entity (or 1.0 if unavailable) */
     public static float cameraFade() {
         Entity camera = MinecraftClient.getInstance().getCameraEntity();
         return camera == null ? 1.0f : fadeAtY(camera.getY());
+    }
+
+    /**
+     * multiplier for the client's rain gradient: the altitude clear (no rain
+     * above the cutoff) times the dry-biome clear (desert & co. never get
+     * rain, so no rain darkening there either, even while the world weather
+     * is rainy). neutral when both features of the mod are switched off.
+     */
+    public static float rainFade() {
+        ModConfig config = ConfigManager.get();
+        if (!config.weather.enabled && !config.clouds.enabled) {
+            return 1.0f;
+        }
+        return cameraFade() * biomeRainFactor;
     }
 
     /** true when lightning rendering should be suppressed at the camera position */
@@ -98,10 +116,9 @@ public final class WeatherControl {
     /**
      * raw (pre-altitude-fade) rain gradient, recorded by the WorldMixin before
      * the fade is applied. used to react to the world's weather state without
-     * being affected by the "clear above altitude" behavior. volatile: written
-     * from whichever thread calls getRainGradient, read from the render thread.
+     * being affected by the "clear above altitude" behavior.
      */
-    private static volatile float rawRainGradient;
+    private static float rawRainGradient;
 
     public static void noteRawRainGradient(float gradient) {
         rawRainGradient = gradient;
@@ -137,10 +154,9 @@ public final class WeatherControl {
      * <p>either way the factor is advanced once per client tick toward the
      * current target at a fixed rate, low-pass filtering both sources (the
      * ring sampling quantizes to 1/17 steps, and world changes can jump the
-     * target). volatile: written from the client thread, read from the
-     * render thread.
+     * target).
      */
-    private static volatile float biomeRainFactor = 1.0f;
+    private static float biomeRainFactor = 1.0f;
     /** how far the biome factor moves per client tick (full range in 20 ticks
      *  = 1 s; kept slow-ish because every quantized coverage/overcast step
      *  rebuilds the voxel geometry, and a fast ramp would stutter across the
@@ -168,17 +184,8 @@ public final class WeatherControl {
                 target = biome.hasPrecipitation() ? 1.0f : 0.0f;
             }
         }
-        float current = biomeRainFactor;
-        if (current < target) {
-            biomeRainFactor = Math.min(target, current + BIOME_FACTOR_STEP);
-        } else if (current > target) {
-            biomeRainFactor = Math.max(target, current - BIOME_FACTOR_STEP);
-        }
-    }
-
-    /** the smoothed biome precipitation factor (see {@link #biomeRainFactor}) */
-    public static float biomeRainFactor() {
-        return biomeRainFactor;
+        biomeRainFactor = Math.clamp(target,
+                biomeRainFactor - BIOME_FACTOR_STEP, biomeRainFactor + BIOME_FACTOR_STEP);
     }
 
     /**
@@ -194,9 +201,7 @@ public final class WeatherControl {
             return 0.0f;
         }
         // vanilla considers "raining" above 0.2; ramp to full overcast at 0.8
-        float t = (rawRainGradient - 0.2f) / 0.6f;
-        t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-        return t * t * (3.0f - 2.0f * t); // smoothstep
+        return smoothstep((rawRainGradient - 0.2f) / 0.6f);
     }
 
     /**

@@ -6,30 +6,25 @@ layout(std140) uniform CloudParams {
     mat4 InvProj;  // inverse of the world projection (view bobbing / hurt tilt /
                    // nausea baked in); camera-independent, entries stay O(1/near)
     mat4 RotT;     // transpose of the rotation-only position matrix:
-                   // world dir = mat3(RotT) * view dir (GLSL has no mat4*vec3)
-    vec3 CamPos;
-    vec4 CloudA; // x = height, y = thickness, z = coverage, w = density
-    vec4 CloudB; // x = time, yzw = sun direction
-    vec4 Misc;   // x = march steps, y = noise frequency, z = volumetric density multiplier, w = max distance
-    vec4 Weather; // x = overcast factor (0 = clear, 1 = fully overcast)
-    vec4 DhInfo;  // x = framebuffer width, y = framebuffer height,
-                  // z = LoD depth available (1) or not (0),
-                  // w = LoD depth is reverse-Z (1) or forward-Z (0)
-    vec4 Occlusion; // x = world near, y = world far, z = LoD near, w = LoD far (-1 = unknown)
+                   // world dir = mat3(RotT) * view dir
+    vec4 CamPos;   // xyz = camera position, w = overcast factor (0 = clear, 1 = fully overcast)
+    vec4 CloudA;   // x = height, y = thickness, z = coverage, w = density
+    vec4 Misc;     // x = march steps, y = noise frequency, z = volumetric density multiplier, w = max distance
+    vec4 LodDepth; // Distant Horizons LoD depth: x = scale, y = bias, z = near, w = far; z = 0: not available
+    vec2 NoiseOffset; // noise-space xz offset: wind drift + seed
 };
 
-// Distant Horizons LoD depth. the OpenGL engine's buffer is REVERSE_Z (empty
-// = 0.0, near = 1.0) unless an Iris shaderpack forces FORWARD_Z - the opposite
-// of the main depth buffer - so DhInfo.w carries the 1.0 - x conversion factor
-// applied before the min() below. the sampler is only read when DhInfo.z = 1
-// (DH present); otherwise the renderer binds the main depth view as a dummy
-// that is never sampled.
+// main depth buffer (terrain, entities); not attached to this pass
+uniform sampler2D SceneDepth;
+// Distant Horizons' LoD depth texture; only read when LodDepth.z > 0
+// (otherwise the main depth is bound as a dummy)
 uniform sampler2D DhDepth;
 
 out vec4 fragColor;
 
 const vec3 SUN_COLOR = vec3(1.0, 0.98, 0.92);
 const vec3 SHADOW_COLOR = vec3(0.55, 0.62, 0.75);
+const vec3 SUN_DIR = normalize(vec3(0.45, 0.75, 0.3));
 
 float hash13(vec3 p) {
     p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
@@ -49,72 +44,56 @@ float noise3(vec3 x) {
         f.z);
 }
 
-float fbm(vec3 p) {
+// 4-octave fbm normalized to [0,1] (amp sum = 0.9375), so the mean is 0.5
+// like the VOXEL renderer's fbm2 - identical coverage values then mean
+// identical horizontal cloud amounts in both styles. returns 0 as soon as the
+// remaining octaves can no longer lift the result above minValue: most march
+// samples hit empty sky and stop after one or two octaves.
+float fbm(vec3 p, float minValue) {
     float sum = 0.0;
     float amp = 0.5;
+    float remaining = 0.9375;
     for (int i = 0; i < 4; i++) {
         sum += noise3(p) * amp;
+        remaining -= amp;
+        if (sum + remaining <= minValue * 0.9375) {
+            return 0.0;
+        }
         p *= 2.03;
         amp *= 0.5;
     }
-    // normalize to [0,1] (amp sum = 0.9375) so the mean is 0.5, matching the
-    // VOXEL renderer's normalized fbm2 - identical coverage values then mean
-    // identical horizontal cloud amounts in both styles
     return sum / 0.9375;
-}
-
-// view-space position of a window-depth sample (clip = ndc, depth*2-1, 1).
-// keeping this camera-independent (InvProj only) is what makes the
-// reconstruction numerically exact at any world coordinate: the old combined
-// InvViewProj = (P * R * T(-cam))^-1 carried entries of ~|cam| * 10 whose
-// float32 rounding cancelled catastrophically against p.w ~ 1/far at the far
-// plane, making the reconstructed ray drift with the camera position. here
-// every entry stays O(1/near) ~ 10, and the residual w-cancellation only
-// rescales the vector radially - which normalize() removes exactly.
-vec3 viewFromDepth(vec2 ndc, float depth) {
-    vec4 p = InvProj * vec4(ndc, depth * 2.0 - 1.0, 1.0);
-    return p.xyz / p.w;
 }
 
 float cloudDensity(vec3 p) {
     float h = (p.y - CloudA.x) / CloudA.y;
-    if (h < 0.0 || h > 1.0) {
+    if (h <= 0.0 || h >= 1.0) {
         return 0.0;
     }
     vec3 q = p * Misc.y;
-    // wind drift, matching the VOXEL renderer's world-space drift rates exactly
-    // (it translates its noise field at 1.0x windOffset in x and 0.35x in z):
-    // at noise frequency 1/200 these q-space rates work out to the same
-    // 1.0x / 0.35x blocks-per-windOffset, so switching styles keeps the clouds
-    // moving at the same speed over the same world positions
-    q.x += CloudB.x * 0.005;
-    q.z += CloudB.x * 0.00175;
-    float base = fbm(q);
+    q.xz += NoiseOffset;
+    // one global coverage (CloudA.z, already blended with the local biome
+    // weather factor on the CPU - see WeatherControl.effectiveCoverage)
+    float cover = 1.0 - CloudA.z;
+    float base = fbm(q, cover);
     // puffy vertical profile: soft at the bottom, fading out near the top of
     // the slab (wide fade so the clouds use most of the configured thickness,
     // like the VOXEL boxes do)
     float profile = smoothstep(0.0, 0.25, h) * (1.0 - smoothstep(0.7, 1.0, h));
-    // one global coverage (CloudA.z, already blended with the local biome
-    // weather factor on the CPU - see WeatherControl.effectiveCoverage)
-    float cover = 1.0 - CloudA.z;
-    float d = (base - cover) * profile;
-    return max(d, 0.0) * (1.0 + CloudA.w * 4.0);
+    return max((base - cover) * profile, 0.0) * (1.0 + CloudA.w * 4.0);
 }
 
-// exact inverse of the standard perspective projection's window-depth
-// mapping: a forward-Z projection with near n and far f turns a view
-// distance Z into window depth d, and back again Z(d) = n*f / (f - d*(f-n)).
-// the mapping is PROJECTIVE, not linear - a naive n + d*(f-n) is off by
-// hundreds of blocks mid-range and misorders clouds against the depth
-// buffers (the reported straight-line split through the cloud deck).
-// d beyond the far plane degenerates the denominator -> treat as infinitely
-// far so occlusion never kicks in for those fragments.
-float toViewDist(float d, float n, float f) {
-    float denom = f - d * (f - n);
-    if (denom <= 1.0e-6) {
+// view distance (along the camera's forward axis) stored in DH's depth buffer,
+// or a huge value where DH drew nothing. scale/bias normalize DH's current
+// depth direction to e = 0 (far plane, empty) .. 1 (near plane); empty texels
+// come out as exactly 0 or below. working with e instead of 1 - e keeps full
+// float precision for distant terrain.
+float lodViewDist(vec2 uv) {
+    float e = texture(DhDepth, uv).r * LodDepth.x + LodDepth.y;
+    if (e <= 0.0) {
         return 1.0e9;
     }
-    return n * f / denom;
+    return LodDepth.z * LodDepth.w / (LodDepth.w * e + LodDepth.z * (1.0 - e));
 }
 
 float marchOpticalDepth(vec3 ro, vec3 rd, float maxT) {
@@ -129,41 +108,36 @@ float marchOpticalDepth(vec3 ro, vec3 rd, float maxT) {
 }
 
 void main() {
-    vec3 ro = CamPos;
-    // ray direction: rotate the unit view-space direction into world space with
-    // R^T (exact, orthonormal, and free of any camera translation - the ray
-    // starts at the camera, so the translation cancels analytically). the
-    // far-plane unprojection's homogeneous-w cancellation only rescales the
-    // vector radially in float32; normalize() removes that error completely,
-    // so the direction is camera-position independent and the clouds stay
-    // world-anchored like the VOXEL style.
-    vec3 rd = mat3(RotT) * normalize(viewFromDepth(vNdc, 1.0));
+    vec3 ro = CamPos.xyz;
+    // view-space ray through this pixel. unprojecting any depth gives a point
+    // on it; its xyz before the homogeneous divide is the ray scaled to one
+    // block of view distance. the world direction only needs the rotation, so
+    // it is independent of the camera position and the clouds stay
+    // world-anchored like the VOXEL style (a combined inverse view-projection
+    // loses that to float32 rounding at large coordinates).
+    vec3 viewRay = (InvProj * vec4(vNdc, 1.0, 1.0)).xyz;
+    vec3 rd = mat3(RotT) * normalize(viewRay);
 
-    // occlusion against Distant Horizons LoD terrain only. terrain and
-    // entities are handled by the hardware depth test now (the fullscreen
-    // quad sits exactly at the extended far plane and the whole frame
-    // shares one projection), but DH composites LoD terrain into the color
-    // buffer without ever touching the main depth buffer, so its depth must
-    // still be sampled manually. the LoD buffer lives in DH's projection
-    // space (clip planes = DH's own near/far), so its raw window depth is
-    // converted to a physical view distance with DH's pair (Occlusion.z/.w,
-    // via the projective inverse toViewDist) before the min(). the DhDepth
-    // fetch is skipped when DH is absent or its planes are unknown (the
-    // renderer then binds the main depth as a dummy and sets DhInfo.z = 0).
+    // march only up to the first solid surface. the terrain may well lie BEHIND
+    // the clouds (looking down from above, or at a far mountain through them),
+    // so a plain depth test cannot do this: it would drop the whole pixel.
     vec2 screenUv = vNdc * 0.5 + 0.5;
     float sceneDist = Misc.w;
-    if (DhInfo.z > 0.5 && Occlusion.z > 0.0) {
-        float lodWin = texture(DhDepth, screenUv).r;
-        lodWin = mix(lodWin, 1.0 - lodWin, DhInfo.w);
-        // ~1.0 = empty (nothing rendered in that pixel): no occluder
-        if (lodWin < 0.9995) {
-            sceneDist = min(sceneDist, toViewDist(lodWin, Occlusion.z, Occlusion.w));
-        }
+    float depth = texture(SceneDepth, screenUv).r;
+    if (depth < 1.0) {
+        vec4 surface = InvProj * vec4(vNdc, depth * 2.0 - 1.0, 1.0);
+        sceneDist = min(sceneDist, length(surface.xyz) / max(surface.w, 1.0e-7));
+    }
+    // DH never writes its LoD terrain to the main depth buffer. its view
+    // distance is measured along the forward axis; length(viewRay) converts
+    // that to a distance along this pixel's ray.
+    if (LodDepth.z > 0.0) {
+        sceneDist = min(sceneDist, lodViewDist(screenUv) * length(viewRay));
     }
 
     // ray/slab intersection with [height, height + thickness]
     float tNear = 0.0;
-    float tFar = min(Misc.w, sceneDist);
+    float tFar = sceneDist;
     if (abs(rd.y) > 0.0001) {
         float t0 = (CloudA.x - ro.y) / rd.y;
         float t1 = (CloudA.x + CloudA.y - ro.y) / rd.y;
@@ -192,12 +166,11 @@ void main() {
     float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
     float t = tNear + stepLen * jitter;
 
-    vec3 sunDir = normalize(CloudB.yzw);
     // overcast weather mutes the sun and deepens the shadow side, so stormy
-    // volumetric clouds lose the strong clear-sky white as well (Weather.x
+    // volumetric clouds lose the strong clear-sky white as well (CamPos.w
     // already carries the local biome weather factor, see WeatherControl)
-    vec3 sunCol = mix(SUN_COLOR, vec3(0.66, 0.70, 0.78), Weather.x);
-    vec3 shadowCol = mix(SHADOW_COLOR, vec3(0.30, 0.35, 0.46), Weather.x);
+    vec3 sunCol = mix(SUN_COLOR, vec3(0.66, 0.70, 0.78), CamPos.w);
+    vec3 shadowCol = mix(SHADOW_COLOR, vec3(0.30, 0.35, 0.46), CamPos.w);
     vec3 acc = vec3(0.0);
     float alpha = 0.0;
 
@@ -208,7 +181,7 @@ void main() {
         vec3 p = ro + rd * t;
         float d = cloudDensity(p);
         if (d > 0.01) {
-            float opticalDepth = marchOpticalDepth(p + sunDir * 4.0, sunDir, 48.0);
+            float opticalDepth = marchOpticalDepth(p + SUN_DIR * 4.0, SUN_DIR, 48.0);
             float light = exp(-opticalDepth * 0.08);
             vec3 c = mix(shadowCol, sunCol, light);
             float a = 1.0 - exp(-d * stepLen * 0.10 * Misc.z);
