@@ -25,5 +25,7 @@
   "noweatherhighercloud.settings.towerHeight": "Tower height",
   "noweatherhighercloud.settings.renderDistance": "Render distance",
   "noweatherhighercloud.settings.windSpeed": "Wind speed",
-  "noweatherhighercloud.settings.seed": "Seed"
+  "noweatherhighercloud.settings.seed": "Seed",
+  "noweatherhighercloud.reload.done": "Cloud config reloaded.",
+  "noweatherhighercloud.reload.failed": "Could not read the config file. See the log for details."
 }

@@ -7,7 +7,7 @@ Flight系Modと併用して「雲の上は晴れ」という表現をするた�
 - **依存Modなし**（Fabric API も不要・クライアントのみで動作）
 - バニラの雲描画システムとは**完全に独立**した描画パス（デフォルトではバニラの雲に一切手を出さない）
 - 雲の描画スタイル2種をconfigで切替（VOXEL / VOLUMETRIC）
-- configはホットリロード対応（5秒間隔でファイル変化を監視、再起動不要）
+- configは再起動なしで反映可能（設定画面、または直接編集後の `/nhc reload`）
 - **ゲーム中に操作できる設定画面あり**（デフォルトキー `K`、後述）
 - **Distant Horizons（LoD）ソフト統合**: LoD地形の背後では雲も正しく隠れる
   （DHはLoD深度をメイン深度へ書き込まないため、DH深度テクスチャを
@@ -22,7 +22,8 @@ Flight系Modと併用して「雲の上は晴れ」という表現をするた�
 ## 設定
 
 初回起動時に `config/noweatherhighercloud.json` が生成されます。
-テキストエディタで直接編集すると**約5秒後にゲーム内へ反映**されます（再起動不要）。
+テキストエディタで直接編集した場合は、ワールド内で **`/nhc reload`** を実行すると反映されます
+（再起動不要。クライアント内で処理され、サーバーへは送信されません）。
 
 ### ゲーム中の設定画面（キー `K`）
 
@@ -45,7 +46,8 @@ Flight系Modと併用して「雲の上は晴れ」という表現をするた�
   （描画方式の切替時はレンダラーが作り直されます）
 - 画面を開いている間もゲームは進行します（ポーズしません）
 - キーバインドはバニラの Keybinds 画面に表示され、再割当も保存されます
-- JSONファイルの直接編集（5秒ポーリング）も引き続き利用できます
+- JSONファイルを直接編集した後は `/nhc reload` を実行してください。実行せずに設定画面で
+  変更を確定すると、ファイルは画面の内容で上書きされます
 
 ```jsonc
 {
@@ -338,7 +340,9 @@ Flight系Modと併用して「雲の上は晴れ」という表現をするた�
 ## 技術メモ
 
 - Mixins（1.21.11 Yarn・全 descriptor 検証済み）:
-  - `MinecraftClientMixin#tick` — configポーリング & 風の時計 & 設定画面キーバインド
+  - `MinecraftClientMixin#tick` — 風の時計 & バイオーム天気係数 & 設定画面キーバインド
+  - `ClientChunkManagerMixin#loadChunkFromPacket / #onChunkBiomeData` — バイオーム判定のやり直し
+  - `ClientPlayNetworkHandlerMixin#sendChatCommand / #onCommandTree` — `/nhc reload` コマンド
   - `ResourceManagerMixin#reload` — 本Modのシェーダーと翻訳の読み込み（Fabric API なしで動作させるため）
   - `GameOptionsMixin#load` — 設定画面キーバインドの登録（options.txt の読み込み前）
   - `GameRendererMixin#getFarPlaneDistance` — 遠平面を `renderDistance` まで延長

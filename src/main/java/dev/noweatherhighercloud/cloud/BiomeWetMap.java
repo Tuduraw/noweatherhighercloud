@@ -29,8 +29,8 @@ import net.minecraft.world.chunk.ChunkStatus;
  * flag like {@code hasPrecipitation}. samples in chunks the client has not
  * loaded are ignored: the world reports those as plains (= wet), which would
  * keep a desert from ever reading as dry with a view distance below the outer
- * ring's 8 chunks. 17 samples per client tick cost well under 0.1 ms, so no
- * caching layer is needed (an earlier per-cell design with a rolling grid /
+ * ring's 8 chunks. the 17 samples are cheap, so there is no
+ * per-sample cache (an earlier per-cell design with a rolling grid /
  * GPU texture was removed: biomes are not always wide, and per-cell wetness
  * made small dry biomes punch isolated holes in the cloud deck).
  */
@@ -94,8 +94,8 @@ public final class BiomeWetMap {
      * the cloud layer; it only matters in dimensions with vertical biome
      * variation. with nothing loaded yet the result is the neutral 1 (wet).
      *
-     * <p>called once per client tick by {@code WeatherControl}; the result
-     * is additionally low-pass filtered there, so per-sample quantization
+     * <p>called by {@code WeatherControl} when the camera changes biome cell or
+     * new data arrives; the result is additionally low-pass filtered there, so per-sample quantization
      * (a ring sample flipping wet/dry) never shows up as a visual pop.
      */
     public static float wetnessFraction(ClientWorld world, double y, double x, double z) {

@@ -30,7 +30,7 @@ import java.util.function.IntFunction;
  *
  * all edits are made against a deep copy of the live config and are
  * committed (sanitized, written to config/noweatherhighercloud.json and
- * hot-reloaded into the renderers) when the screen is closed - whether via
+ * applied to the renderers) when the screen is closed - whether via
  * the Done button, ESC or a window resize. the game keeps running while the
  * screen is open ({@link #shouldPause()} is false).
  *

@@ -25,5 +25,7 @@
   "noweatherhighercloud.settings.towerHeight": "雲の塔の高さ",
   "noweatherhighercloud.settings.renderDistance": "描画距離",
   "noweatherhighercloud.settings.windSpeed": "風の速さ",
-  "noweatherhighercloud.settings.seed": "ノイズのシード"
+  "noweatherhighercloud.settings.seed": "ノイズのシード",
+  "noweatherhighercloud.reload.done": "クラウド設定を再読み込みしました。",
+  "noweatherhighercloud.reload.failed": "設定ファイルを読み込めませんでした。詳細はログを確認してください。"
 }

@@ -4,6 +4,8 @@
   "compatibilityLevel": "JAVA_21",
   "client": [
     "MinecraftClientMixin",
+    "ClientPlayNetworkHandlerMixin",
+    "ClientChunkManagerMixin",
     "ResourceManagerMixin",
     "WorldMixin",
     "CloudRendererMixin",
