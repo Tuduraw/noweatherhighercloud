@@ -341,6 +341,7 @@ Flight系Modと併用して「雲の上は晴れ」という表現をするた�
 
 - Mixins（1.21.11 Yarn・全 descriptor 検証済み）:
   - `MinecraftClientMixin#tick` — 風の時計 & バイオーム天気係数 & 設定画面キーバインド
+  - `ClientChunkManagerMixin#loadChunkFromPacket / #onChunkBiomeData` — バイオーム判定のやり直し
   - `ClientPlayNetworkHandlerMixin#sendChatCommand / #onCommandTree` — `/nhc reload` コマンド
   - `ResourceManagerMixin#reload` — 本Modのシェーダーと翻訳の読み込み（Fabric API なしで動作させるため）
   - `GameOptionsMixin#load` — 設定画面キーバインドの登録（options.txt の読み込み前）

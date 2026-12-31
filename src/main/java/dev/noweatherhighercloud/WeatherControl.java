@@ -4,9 +4,12 @@ import dev.noweatherhighercloud.cloud.BiomeWetMap;
 import dev.noweatherhighercloud.config.ConfigManager;
 import dev.noweatherhighercloud.config.ModConfig;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.World;
 import net.minecraft.world.biome.Biome;
+import org.jspecify.annotations.Nullable;
 
 /**
  * central helper for the "clear sky above altitude" behavior.
@@ -152,7 +155,7 @@ public final class WeatherControl {
      * </ul>
      *
      * <p>either way the factor is advanced once per client tick toward the
-     * current target at a fixed rate, low-pass filtering both sources (the
+     * last sampled target at a fixed rate, low-pass filtering both sources (the
      * ring sampling quantizes to 1/17 steps, and world changes can jump the
      * target).
      */
@@ -163,29 +166,63 @@ public final class WeatherControl {
      *  whole transition) */
     private static final float BIOME_FACTOR_STEP = 0.05f;
 
-    /** recomputes {@link #biomeRainFactor} toward the local weather state; call once per client tick */
+    /*
+     * the biomes are only read again when something the result depends on has
+     * changed: the camera moved to another biome cell (or, with biomeWeather
+     * off, another block), another world or config, or new chunk / biome data.
+     */
+    private static float biomeTarget = 1.0f;
+    @Nullable
+    private static World sampledWorld;
+    @Nullable
+    private static ModConfig sampledConfig;
+    @Nullable
+    private static BlockPos sampledPos;
+    private static boolean biomesDirty;
+
+    /** new chunk or biome data arrived: read the biomes again on the next tick */
+    public static void markBiomesDirty() {
+        biomesDirty = true;
+    }
+
+    /** moves {@link #biomeRainFactor} toward the local weather state; call once per client tick */
     public static void updateBiomeFactor() {
-        float target = 1.0f;
         MinecraftClient client = MinecraftClient.getInstance();
         Entity camera = client.getCameraEntity();
-        if (client.world != null && camera != null) {
-            ModConfig.Clouds clouds = ConfigManager.get().clouds;
-            if (clouds.biomeWeather) {
-                // smoothed around the camera: center + two rings of biome
-                // precipitation samples (see BiomeWetMap). sampled at the
-                // cloud layer height - the overworld biome grid is
-                // column-based, the altitude only matters for dimensions
-                // with vertical biome variation.
-                target = BiomeWetMap.wetnessFraction(
-                        client.world, clouds.height, camera.getX(), camera.getZ());
-            } else {
-                Biome biome = client.world.getBiome(
-                        BlockPos.ofFloored(camera.getX(), camera.getY(), camera.getZ())).value();
-                target = biome.hasPrecipitation() ? 1.0f : 0.0f;
+        if (client.world == null || camera == null) {
+            sampledWorld = null;
+            biomeTarget = 1.0f;
+        } else {
+            ModConfig config = ConfigManager.get();
+            BlockPos pos = BlockPos.ofFloored(camera.getX(), camera.getY(), camera.getZ());
+            if (config.clouds.biomeWeather) {
+                // the center of the 4-block biome cell, at a fixed height
+                pos = new BlockPos((pos.getX() & ~3) + 2, 0, (pos.getZ() & ~3) + 2);
+            }
+            if (biomesDirty || client.world != sampledWorld || config != sampledConfig
+                    || !pos.equals(sampledPos)) {
+                biomesDirty = false;
+                sampledWorld = client.world;
+                sampledConfig = config;
+                sampledPos = pos;
+                biomeTarget = sampleBiomes(client.world, config.clouds, pos);
             }
         }
-        biomeRainFactor = Math.clamp(target,
+        biomeRainFactor = Math.clamp(biomeTarget,
                 biomeRainFactor - BIOME_FACTOR_STEP, biomeRainFactor + BIOME_FACTOR_STEP);
+    }
+
+    private static float sampleBiomes(ClientWorld world, ModConfig.Clouds clouds, BlockPos pos) {
+        if (clouds.biomeWeather) {
+            // smoothed around the camera: center + two rings of biome
+            // precipitation samples (see BiomeWetMap). sampled at the cloud
+            // layer height - the overworld biome grid is column-based, the
+            // altitude only matters for dimensions with vertical biome
+            // variation.
+            return BiomeWetMap.wetnessFraction(world, clouds.height, pos.getX(), pos.getZ());
+        }
+        Biome biome = world.getBiome(pos).value();
+        return biome.hasPrecipitation() ? 1.0f : 0.0f;
     }
 
     /**

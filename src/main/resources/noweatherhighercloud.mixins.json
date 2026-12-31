@@ -5,6 +5,7 @@
   "client": [
     "MinecraftClientMixin",
     "ClientPlayNetworkHandlerMixin",
+    "ClientChunkManagerMixin",
     "ResourceManagerMixin",
     "WorldMixin",
     "CloudRendererMixin",
