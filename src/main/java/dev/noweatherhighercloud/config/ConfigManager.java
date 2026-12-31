@@ -11,8 +11,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
 /**
- * loads, saves and hot-reloads {@link ModConfig} from the config directory.
- * tick-based file polling is driven by {@code MinecraftClientMixin#tick}.
+ * loads and saves {@link ModConfig} in the config directory. the file is only
+ * read at startup and on {@code /nhc reload}.
  */
 public class ConfigManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(NoWeatherHigherCloud.MOD_ID);
@@ -36,29 +36,20 @@ public class ConfigManager {
 
     private static ModConfig config = new ModConfig();
     private static Path configPath;
-    private static long lastKnownModified;
-    private static int ticksSinceCheck;
 
     public static void init() {
         configPath = FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
         load();
     }
 
-    /** called once per client tick from a mixin; polls the config file every 5 seconds */
-    public static void onClientTick() {
-        if (++ticksSinceCheck >= 100) {
-            ticksSinceCheck = 0;
-            checkReload();
-        }
-    }
-
-    public static void load() {
+    /**
+     * (re)reads the config file: at startup and on {@code /nhc reload}.
+     *
+     * @return false when the file could not be read; the current settings stay
+     */
+    public static boolean load() {
         try {
             if (configPath != null && Files.exists(configPath)) {
-                // update the timestamp BEFORE parsing: a corrupt file must not
-                // trigger a reload (and an error spam) every 5 seconds; it is
-                // retried on the next actual edit instead
-                lastKnownModified = Files.getLastModifiedTime(configPath).toMillis();
                 String json = Files.readString(configPath);
                 ModConfig parsed = ModConfig.GSON.fromJson(json, ModConfig.class);
                 if (parsed == null) {
@@ -73,10 +64,12 @@ public class ConfigManager {
                 }
                 LOGGER.info("Created default config at {}", configPath);
             }
+            return true;
         } catch (Exception e) {
             // a typo made while hand-editing must not throw away the running
             // settings (at startup these are still the defaults)
             LOGGER.error("Failed to read config {}, keeping the current settings", configPath, e);
+            return false;
         }
     }
 
@@ -86,22 +79,8 @@ public class ConfigManager {
             Files.createDirectories(configPath.getParent());
             Files.writeString(configPath, ModConfig.GSON.toJson(config),
                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
-            lastKnownModified = Files.getLastModifiedTime(configPath).toMillis();
         } catch (IOException e) {
             LOGGER.error("Failed to save config to {}", configPath, e);
-        }
-    }
-
-    private static void checkReload() {
-        try {
-            if (configPath != null && Files.exists(configPath)) {
-                long modified = Files.getLastModifiedTime(configPath).toMillis();
-                if (modified != lastKnownModified) {
-                    LOGGER.info("Config file changed, reloading");
-                    load();
-                }
-            }
-        } catch (IOException ignored) {
         }
     }
 

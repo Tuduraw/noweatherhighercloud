@@ -15,7 +15,7 @@ import org.jspecify.annotations.Nullable;
  * all state lives here; the actual draw work is delegated to either the voxel
  * ("3D-ified vanilla") renderer or the volumetric (raymarched) renderer,
  * selectable through clouds.style. the renderer is recreated on every config
- * change (settings screen or hot-reload).
+ * change (settings screen or {@code /nhc reload}).
  */
 public final class CloudManager {
     /** per-frame captures taken from WorldRenderer#render (see WorldRendererMixin) */
